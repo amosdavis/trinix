@@ -1,0 +1,8 @@
+# a failed assert ends the program with exit status 1
+def check(n: int) -> None:
+    assert n % 2 == 0, f"{n} is odd"
+    print(n, "is even")
+
+
+for n in [2, 4, 5, 6]:
+    check(n)

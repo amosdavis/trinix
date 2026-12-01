@@ -1,0 +1,7 @@
+M soft interrupt, mcause 8000000000000003
+after msip, flag 1
+M timer interrupt, mcause 8000000000000007
+after mtimer, flag 2
+S timer interrupt, scause 8000000000000005
+S timer, flag 3
+M exception 9

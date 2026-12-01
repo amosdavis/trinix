@@ -1,0 +1,265 @@
+/* trap.c - exception dispatch and the system call table (docs/OS.md). */
+#include "kernel.h"
+
+int stack_fault(struct proc *p, long va);
+
+/* a user page fault holds no kernel scratch: the stack may grow unlocked */
+static int stack_fault_unlocked(struct proc *p, long va)
+{
+    int r;
+    UNLOCK_OK(r = stack_fault(p, va));
+    return r;
+}
+
+static char *cause_name(long c)
+{
+    switch (c) {
+    case EXC_PFLT_R: return "segmentation fault (read)";
+    case EXC_PFLT_W: return "segmentation fault (write)";
+    case EXC_ILLEGAL: return "illegal instruction";
+    case EXC_DIV0: return "division by zero";
+    case EXC_PRIV: return "privileged operation";
+    case EXC_ALIGN: return "misaligned access";
+    }
+    return "unknown exception";
+}
+
+static void fault(long cause, long val)
+{
+    if ((cause == EXC_PFLT_R || cause == EXC_PFLT_W) && val >= 0 && val < USTACK_TOP) {
+        int prot;
+        long fr = pmap_lookup(cur->tg->pt, val / PAGE, &prot);
+        int ok = prot == PROT_RW || (prot == PROT_R && cause == EXC_PFLT_R);
+        if (ok && fr >= first_frame && fr < nframes && cur->tg->nthreads > 1) {
+            arch_pt_load(cur->tg->pt);              /* another thread mapped it meanwhile */
+            return;
+        }
+        if (ok)        /* one thread: the hart saw no such entry. A clue for the 4-hart crash */
+            kprintf("%s[%d]: fault on a mapped page: va %ld frame %ld prot %d table %ld PTBR %ld hart %d\n", cur->name,
+                    cur->pid, val, fr, prot, cur->tg->pt, arch_pt_current(), this_cpu);
+    }
+    if (cur->tkill) { thread_leave(); return; }   /* its process is ending anyway */
+    if ((cause == EXC_PFLT_R || cause == EXC_PFLT_W) && stack_fault_unlocked(cur, val) == 0) {
+        arch_pt_load(cur->tg->pt);        /* new PTEs: flush the TLB */
+        return;
+    }
+    long sig = cause == EXC_DIV0 ? SIGFPE : cause == EXC_ILLEGAL ? SIGILL : SIGSEGV;
+    char *core = core_dump(sig, cause, val);
+    kprintf("%s[%d]: %s at %ld (pc %ld)%s%s\n", cur->name, cur->pid,
+            cause_name(cause), val, arch_user_pc(cur->tf), core ? ", core dumped to " : "", core ? core : "");
+    do_exit(core ? -(sig + 128) : -sig);           /* +128: core dumped */
+}
+
+void trap(void)
+{
+    long cause = arch_trap_cause(), val = arch_trap_value();   /* this hart's registers */
+    smp_enter();                       /* the big lock; cur = this hart's process */
+    blocked = 0;
+    if (cause == EXC_IRQ) {
+        irq_from_user = arch_irq_from_user();
+        handle_irqs();
+    } else if (cause == EXC_SYSCALL) { kst.syscalls++; syscall(arch_sysno(val)); }
+    else { kst.faults++; fault(cause, val); }
+    for (;;) {
+        if (need_resched || cur->state != P_RUNNING) schedule();
+        if (cur->tkill) { thread_leave(); continue; }       /* exit or exec in another thread */
+        if (cur->killed) { do_exit(-cur->killed); continue; }
+        if (sig_pending(cur) && deliver_signals()) continue;
+        return;
+    }
+}
+
+static long sys_sbrk(long n)
+{
+    long old = cur->tg->brk, nb = old + n;
+    if (nb < cur->tg->heap_lo || nb > cur->tg->stack_lo - PAGE) return -ENOMEM;
+    int r = 0;
+    if (n > 0) UNLOCK_OK(r = uvm_map_zero(cur, old, nb));
+    if (r < 0) {
+        uvm_unmap(cur, old, nb);
+        tlb_shootdown(cur->tg);
+        return -ENOMEM;
+    }
+    if (n < 0) uvm_unmap(cur, nb, old);
+    cur->tg->brk = nb;
+    arch_pt_load(cur->tg->pt);
+    if (n < 0) tlb_shootdown(cur->tg);    /* other threads may hold the old pages */
+    return old;
+}
+
+struct procinfo { long pid, ppid, state, pages, cputicks; char name[16]; };
+
+static long sys_procinfo(long slot, long va)
+{
+    struct procinfo pi;
+    if (slot < 0 || slot >= NPROC) return -EINVAL;
+    struct proc *p = &proc[slot];
+    kmemset((char *)&pi, 0, sizeof pi);
+    pi.state = p->state;
+    if (p->state != P_UNUSED) {
+        pi.pid = p->pid;
+        pi.ppid = p->ppid;
+        pi.cputicks = p->cputicks;
+        pi.pages = uvm_pages(p);
+        safestrcpy(pi.name, p->name, 16);
+    }
+    if (copyout(cur, va, (char *)&pi, sizeof pi) < 0) return -EFAULT;
+    return 0;
+}
+
+void syscall(long num)
+{
+    long *tf = cur->tf;
+    long a1 = arch_sysarg(tf, 1), a2 = arch_sysarg(tf, 2), a3 = arch_sysarg(tf, 3), r;
+    char path[MAXPATH];
+    restarted = cur->restart;          /* this TRAP ran before and slept */
+    cur->restart = 0;
+    if (!restarted) { cur->timedout = 0; cur->wake = 0; }
+    switch (num) {
+    case 1: do_exit((int)a1); return;
+    case 72: thread_leave(); return;
+    case 71: case 73: case 74: case 75: r = sys_thread(num, a1, a2, a3); break;   /* thread.c */
+    case 2: r = do_fork(); break;
+    case 7: r = do_wait(a1, 0); break;
+    case 55: r = do_wait(a1, (int)(a2 % 2)); break;
+    case 57: {                                        /* atbase(fd): next lookup starts there */
+        struct file *f = fd_get(cur->tg, a1);
+        if (cur->atbase) { iput(cur->atbase); cur->atbase = 0; }
+        if (a1 == -100) { r = 0; break; }             /* AT_FDCWD */
+        if (!f || f->type != FD_INODE || f->ip->type != T_DIR) { r = f ? -ENOTDIR : -EBADF; break; }
+        cur->atbase = idup(f->ip);
+        r = 0;
+        break;
+    }
+    case 58: {                                        /* klog(op, buf, n) */
+        if (a1 == 1) { r = cur->uid ? -EPERM : (klog_clear(), 0); break; }   /* clear */
+        if (a1 == 2) {                                /* append a line (syslog) */
+            char m[243];
+            long n = a3 < 0 ? 0 : a3 > 242 ? 242 : a3;
+            if (copyin(cur, m, a2, n) < 0) { r = -EFAULT; break; }
+            klog_user(m, n);
+            r = 0;
+            break;
+        }
+        r = -EINVAL;
+        break;
+    }
+    case 60: r = sys_mount(a1, a2); break;          /* mount(path, ro) */
+    case 61: r = sys_modalloc(a1); break;           /* module.c */
+    case 62: r = sys_modload(a1); break;
+    case 63: r = sys_modunload(a1); break;
+    case 64: r = sys_socketcall(a1, a2); break;     /* net.c */
+    case 59: {                                        /* statfs(path, buf[5]) */
+        char path[MAXPATH];
+        long st[5];
+        if (copyinstr(cur, path, a1, MAXPATH) < 0) { r = -EFAULT; break; }
+        struct inode *ip = namei(path);
+        if (!ip) { r = -namei_err; break; }
+        iput(ip);
+        st[0] = BSIZE;                                /* block size, trytes */
+        st[1] = sb.nblocks - sb.datastart;            /* data blocks */
+        st[2] = fs_free_blocks();
+        st[3] = sb.ninodes - 1;
+        st[4] = fs_free_inodes();
+        r = copyout(cur, a2, (char *)st, sizeof st) < 0 ? -EFAULT : 0;
+        break;
+    }
+    case 56: {                                        /* getpgid(pid) */
+        r = -ESRCH;
+        for (int i = 0; i < NPROC; i++)
+            if (proc[i].state != P_UNUSED && proc[i].pid == (a1 ? a1 : cur->pid)) r = proc[i].pgid;
+        break;
+    }
+    case 8:
+        if (copyinstr(cur, path, a1, MAXPATH) < 0) { r = -EFAULT; break; }
+        if (cur->tg->nthreads > 1 && !restarted) {   /* a missing file kills no thread */
+            struct inode *ip = namei(path);
+            if (!ip) { r = -namei_err; break; }
+            iput(ip);
+        }
+        if (!threads_alone()) return;  /* asleep until the other threads have left */
+        r = do_exec(path, a2, a3);
+        if (r == 0) return;            /* registers already set up */
+        break;
+    case 9: r = cur->pid; break;
+    case 10: r = sys_sbrk(a1); break;
+    case 11:
+        if (a1 > 0 && !cur->killed && !sig_pending(cur)) {
+            cur->wake = clock_ms() + a1;
+            sleep_on(-2);
+            arch_unrestart(tf);        /* sleeping is the whole call */
+            cur->restart = 0;
+            arch_sysret(tf, 0);
+            return;
+        }
+        r = 0;
+        break;
+    case 18: r = do_kill((int)a1, (int)a2); break;
+    case 35: r = sys_sigaction(a1, a2, a3); break;
+    case 36: sys_sigreturn(); return;
+    case 37: {
+        long now = clock_ms();
+        r = cur->alarm_at ? (cur->alarm_at - now + 999) / 1000 : 0;
+        cur->alarm_at = a1 > 0 ? now + a1 * 1000 : 0;
+        break;
+    }
+    case 38:                           /* pause: wait for any signal */
+        sleep_on(-3);
+        arch_unrestart(tf);
+        cur->restart = 0;
+        arch_sysret(tf, -4);           /* EINTR */
+        return;
+    case 19: r = clock_ms(); break;
+    case 34: r = epoch(); break;
+    case 39: r = sys_poll(a1, a2, a3); break;
+    case 40: r = cur->ruid; break;
+    case 41: r = cur->uid; break;
+    case 42: r = cur->rgid; break;
+    case 43: r = cur->gid; break;
+    case 44:                                          /* setuid */
+        if (cur->uid == 0) { cur->uid = cur->ruid = cur->suid = (int)a1; r = 0; }
+        else if (a1 == cur->ruid || a1 == cur->suid) { cur->uid = (int)a1; r = 0; }
+        else r = -EPERM;
+        break;
+    case 45:                                          /* setgid */
+        if (cur->uid == 0) { cur->gid = cur->rgid = cur->sgid = (int)a1; r = 0; }
+        else if (a1 == cur->rgid || a1 == cur->sgid) { cur->gid = (int)a1; r = 0; }
+        else r = -EPERM;
+        break;
+    case 65: case 66: case 67: case 68: case 69: case 70: case 76:
+        r = sys_proc2(num, a1, a2, a3);               /* sysproc.c */
+        break;
+    case 48: r = cur->umask; cur->umask = (int)(a1 % 512); break;
+    case 20:
+        if (cur->uid != 0) { r = -EPERM; break; }
+        /* the cache is write-through and every call completes, so the
+         * disk is consistent here: mark it clean */
+        if (!root_ro) { root_ro = 1; fs_setstate(1); }
+        kprintf(a1 == 254 ? "trinix: reboot\n" : "trinix: shutdown\n");
+        arch_halt(a1);
+        r = 0;
+        break;
+    case 23: r = sys_procinfo(a1, a2); break;
+    case 24: {
+        struct proc *p = cur;
+        if (a1 && a1 != cur->pid) {
+            p = 0;
+            for (int i = 0; i < NPROC; i++)
+                if (proc[i].state != P_UNUSED && proc[i].pid == a1 && proc[i].tid == a1 && proc[i].ppid == cur->pid)
+                    p = &proc[i];
+            if (!p) { r = -ESRCH; break; }
+        }
+        p->pgid = a2 ? (int)a2 : p->pid;
+        group_sync(p);
+        r = 0;
+        break;
+    }
+    case 25: r = sys_tcsetpgrp(a1, a2); break;       /* tcsetpgrp(pgid, fd) */
+    case 27: r = cur->ppid; break;
+    default:
+        r = sys_file(num, a1, a2, a3);
+        break;
+    }
+    if (!blocked) arch_sysret(tf, r);
+    if (cur->tg && cur->tg->nthreads > 1) group_sync(cur);   /* ids, groups, umask: per process */
+}

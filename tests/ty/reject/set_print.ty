@@ -1,0 +1,3 @@
+# error: a set cannot be printed
+s = {"b", "a"}
+print(s)

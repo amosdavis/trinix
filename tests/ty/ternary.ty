@@ -1,0 +1,56 @@
+# the ternary builtins: one instruction each in trinix, computed digit
+# by digit in balanced ternary by tests/ty/tryton.py on the host
+from tryton import *
+
+MAXW = 3812798742493          # (3^27 - 1) / 2: all 27 trits +1
+seed = 1
+
+
+def rnd() -> int:
+    global seed
+    seed = (seed * 75 + 74) % 65537
+    return seed
+
+
+def word() -> int:
+    a = rnd()
+    b = rnd()
+    return (a * 65537 + b) * 800 - 1717986918400
+
+
+def trits(x: int) -> str:
+    """the balanced-ternary digits of x, highest first ('+', '0', '-')"""
+    s = ""
+    for i in range(27):
+        t = tshl(tshl(x, 26 - i), -26)
+        s += "+" if t == 1 else "-" if t == -1 else "0"
+    return s
+
+
+print(tsum(0), tsum(1), tsum(-1), tsum(13), tsum(40), tsum(MAXW), tsum(-MAXW), tsum(3 ** 26))
+print(tdot(13, -13), tdot(MAXW, MAXW), tdot(MAXW, -MAXW), tdot(0, MAXW), tdot(5, 7))
+print(tmul(13, 13), tmul(MAXW, -1), tmul(-MAXW, -MAXW), tmul(4, 8))
+print(tmin(1, -1), tmin(MAXW, 5), tmax(-MAXW, 5), tmax(4, -4), tmin(4, -4))
+for n in [0, 1, 2, -1, -2, 13, -13, 26, -26, 27, -27, 30]:
+    print("tshl", n, tshl(1, n), tshl(-MAXW, n), tshl(123456789, n), tshl(-5, n))
+print(trits(0), trits(1), trits(-1))
+print(trits(MAXW), trits(42), trits(-42))
+
+worst = 0
+for k in range(60):
+    a = word()
+    b = word()
+    assert tdot(a, b) == tsum(tmul(a, b))
+    assert tmin(a, b) == -tmax(-a, -b)
+    print(a, b, tsum(a), tdot(a, b), tmul(a, b), tmin(a, b), tmax(a, b), tshl(a, k % 9 - 4))
+    if abs(tdot(a, b)) > worst:
+        worst = abs(tdot(a, b))
+print("largest |tdot|:", worst)
+
+# a ternary dot product of two vectors of 27-trit words, as libtnn does
+w = [word(), word(), word()]
+v = [word(), word(), word()]
+acc = 0
+for i in range(len(w)):
+    acc += tdot(w[i], v[i])
+print("dot", acc)

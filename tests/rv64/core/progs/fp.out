@@ -1,0 +1,56 @@
+misa F and D 28
+fadd.s, FS Off: cause 2
+fld, FS Off: cause 2
+frflags, FS Off: cause 2
+SD and FS 1
+after fmv.x.d 1
+after fmv.d.x 13
+sstatus SD 1
+after csrwi frm 13
+unboxed + unboxed ffffffff7fc00000
+fclass.s unboxed 200
+fneg.s unboxed ffffffffffc00000
+fmv.x.w unboxed 3f800000
+fsw unboxed 3f800000
+flw ffffffff3f800000
+fmv.x.w sign-extends ffffffffffffffff
+1+2^-24 rne 3f800000
+1+2^-24 rmm 3f800001
+1+2^-24 dyn=rmm 3f800001
+1-2^-24 rmm 3f7fffff
+  flags 1
+1+2^-53 rne 3ff0000000000000
+1+2^-53 rmm 3ff0000000000001
+(1+2^-52)^2 rmm 3ff0000000000002
+2.5 * 2^-149 rne 2
+2.5 * 2^-149 rmm 3
+  flags 3
+1.5*1.5+2^-52 rmm 4002000000000001
+1-1 rdn 8000000000000000
+1-1 rne 0
+tiny before rounding 10000000000000
+  flags 1
+tiny after rounding fffffffffffff
+  flags 3
+inf*0+qNaN 7ff8000000000000
+  flags 10
+fmin(sNaN, 1) 3f800000
+  flags 10
+fmin(+0, -0) 8000000000000000
+fmax(-0, +0) 0
+fcvt.wu.d -1 0
+  flags 10
+fcvt.w.s NaN 7fffffff
+fcvt.lu.s NaN ffffffffffffffff
+  flags 10
+fcvt.l.d -2.5 rmm fffffffffffffffd
+fcvt.l.d -2.5 rne fffffffffffffffe
+fcvt.l.d -2.5 rup fffffffffffffffe
+fcvt.s.l 2^24+1 rmm 4b800001
+fcvt.s.l 2^24+1 rne 4b800000
+fcvt.s.d 1+2^-24 rmm 3f800001
+  flags 1
+rm 5: cause 2
+frm 5: cause 2
+frm 5, fsgnj.s: cause 0
+fcsr a0

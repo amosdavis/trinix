@@ -1,0 +1,23 @@
+S trap cause d
+  tval 40001000
+S: U page with SUM 0
+S trap cause 2
+  tval 300022f3
+S trap cause f
+  tval 40002000
+S trap cause d
+  tval 40002000
+S trap cause f
+  tval 40000000
+S trap cause d
+  tval 40003000
+S trap cause d
+  tval 80000000
+S trap cause 2
+  tval 100022f3
+U ecall, a0 4d
+  SPP 0
+U data pte AD c0
+U code pte AD 40
+M trap cause 9
+  MPP 1

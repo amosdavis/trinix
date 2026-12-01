@@ -1,0 +1,64 @@
+# TLS 1.3 with ssl and urlopen against the host's servers
+# (tests/ty/net/server.py): A has an RSA certificate and only
+# TLS_CHACHA20_POLY1305_SHA256, B an ECDSA one with an intermediate and
+# only TLS_AES_128_GCM_SHA256. sys.argv: host, port A, port B, the test
+# CA's file. Failures print only what CPython and trinix share.
+import socket
+import ssl
+import sys
+import urllib.request
+import urllib.error
+
+host = sys.argv[1]
+ports = [int(sys.argv[2]), int(sys.argv[3])]
+ctx = ssl.create_default_context(cafile=sys.argv[4])
+xs: list[int] = []
+for i in range(12000):
+    xs.append(i * 7 % 256)
+data = bytes(xs)
+
+
+def post(s: ssl.SSLSocket, data: bytes) -> bytes:
+    s.sendall(b"POST /echo HTTP/1.0\r\nContent-Length: " + str(len(data)).encode() + b"\r\n\r\n" + data)
+    f = s.makefile("rb")
+    status = f.readline()
+    n = 0
+    while True:
+        line = f.readline()
+        if line == b"\r\n":
+            break
+        if line.lower().startswith(b"content-length:"):
+            n = int(line[15:].strip().decode())
+    body = f.read(n)
+    f.close()
+    print(status.strip(), n)
+    return body
+
+
+for port in ports:
+    for name in [host, "tls.test"]:
+        with ctx.wrap_socket(socket.create_connection((host, port)), server_hostname=name) as s:
+            print(s.version(), s.cipher())
+            back = post(s, data)
+            print(len(back), back == data[::-1])
+    with urllib.request.urlopen("https://" + host + ":" + str(port) + "/big.txt", context=ctx) as r:
+        print(r.status, r.readline(), len(r.read()))
+
+# a wrong name, an unknown CA
+for port in ports:
+    try:
+        ctx.wrap_socket(socket.create_connection((host, port)), server_hostname="wrong.test")
+    except ssl.SSLCertVerificationError as e:
+        print(type(e).__name__, e.verify_code, e.verify_message, isinstance(e, ValueError), isinstance(e, ssl.SSLError))
+    try:
+        ssl.create_default_context().wrap_socket(socket.create_connection((host, port)), server_hostname=host)
+    except ssl.CertificateError as e:
+        print(type(e).__name__, e.verify_code, e.verify_message, e.errno)
+    try:
+        urllib.request.urlopen("https://" + host + ":" + str(port) + "/hello.txt")
+    except urllib.error.URLError as e:
+        print(type(e).__name__)
+try:
+    ctx.wrap_socket(socket.create_connection((host, ports[0])), server_hostname="10.9.9.9")
+except ssl.SSLError as e:
+    print(type(e).__name__, e.verify_message)

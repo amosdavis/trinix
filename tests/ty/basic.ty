@@ -1,0 +1,64 @@
+# the vertical slice: def/return, int, bool, if/elif/else, while, print
+
+
+def fact(n: int) -> int:
+    r = 1
+    while n > 1:
+        r = r * n
+        n = n - 1
+    return r
+
+
+def fib(n: int) -> int:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+
+def sign(x: int) -> int:
+    if x > 0:
+        return 1
+    elif x < 0:
+        return -1
+    else:
+        return 0
+
+
+def is_even(n: int) -> bool:
+    return n % 2 == 0
+
+
+def collatz(n: int) -> int:
+    steps = 0
+    while n != 1:
+        if is_even(n):
+            n = n // 2
+        else:
+            n = 3 * n + 1
+        steps += 1
+    return steps
+
+
+print(fact(10), fact(15))
+print(fib(20))
+print(sign(-5), sign(0), sign(7))
+print(is_even(4), is_even(-3))
+print(collatz(27))
+print(True, False, 1 == 1, 2 < 1)
+print(True + True, True * 7, -True)
+print(not 0, not 5)
+print()
+x = 1_000_000
+print(x * x, -x * x)
+print(0x1F, 0o17, 0b1011, -0x10)
+print(2 ** 10, 3 ** 26, (-2) ** 5, 7 ** 0)
+print(3812798742493, -3812798742493)
+i = 0
+while True:
+    i += 1
+    if i < 3:
+        continue
+    if i > 5:
+        break
+    print("i =", i)
+print("done", i)

@@ -1,0 +1,4 @@
+# error: is None here (not captured)
+import subprocess
+r = subprocess.run(["true"])
+print(r.stdout)

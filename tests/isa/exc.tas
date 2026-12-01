@@ -1,0 +1,122 @@
+; exc.tas - user mode, paging and every exception cause.
+; The handler prints cause/value, skips faulting instructions and RFEs.
+        .text
+        .global _start
+        .extern puts, putn, putnl
+
+_start: MOVI  r1, handler
+        STW   r1, -40(r0)           ; TVEC
+        MOVI  r2, pt
+        MOVI  r3, 1
+pt_lp:  MULI  r4, r3, 3
+        ADD   r4, r4, r2
+        STW   r3, 0(r4)             ; page k -> frame k (rw), k = 1..9
+        ADDI  r3, r3, 1
+        CMPI  r3, 10
+        B     lt, pt_lp
+        MOVI  r3, 59048
+        STW   r3, 27(r2)            ; page 9 -> the last frame of memory
+        MOVI  r3, -20
+        STW   r3, 30(r2)            ; page 10 -> frame 20 read-only
+        MOVI  r3, 5
+        LI    r4, 43740
+        STW   r3, 0(r4)             ; something to read in frame 20
+        STW   r2, -50(r0)           ; PTBR
+        MOVI  r3, 12
+        STW   r3, -51(r0)           ; PTLEN
+        MOVI  r1, user
+        STW   r1, -41(r0)           ; EPC
+        MOVI  r1, 3                 ; ESTAT: nz 0, mode U, ie 0
+        STW   r1, -44(r0)
+        RFE
+
+handler:
+        STW   r1, -45(r0)
+        MOVI  r1, save
+        STW   r2, 0(r1)
+        STW   r3, 3(r1)
+        STW   r4, 6(r1)
+        STW   lr, 9(r1)
+        LDW   r2, -45(r0)
+        STW   r2, 12(r1)
+        MOVI  r1, m_exc
+        CALL  puts
+        LDW   r1, -42(r0)
+        CALL  putn
+        MOVI  r1, m_val
+        CALL  puts
+        LDW   r1, -43(r0)
+        CALL  putn
+        CALL  putnl
+        LDW   r1, -42(r0)
+        CMPI  r1, 1
+        B     ne, h_skip
+        LDW   r1, -43(r0)
+        CMPI  r1, 99
+        B     eq, h_done
+        CMPI  r1, 98
+        B     eq, h_r20
+        J     h_ret
+h_skip: LDW   r1, -41(r0)
+        ADDI  r1, r1, 3
+        STW   r1, -41(r0)
+        J     h_ret
+h_r20:  MOVI  r1, m_r20
+        CALL  puts
+        ADDI  r1, r20, 0
+        CALL  putn
+        CALL  putnl
+h_ret:  MOVI  r1, save
+        LDW   r2, 0(r1)
+        LDW   r3, 3(r1)
+        LDW   r4, 6(r1)
+        LDW   lr, 9(r1)
+        LDW   r1, 12(r1)
+        RFE
+h_done: MOVI  r1, m_done
+        CALL  puts
+        MOVI  r1, 0
+        HALT
+
+        .zero 2200                  ; push user code into page 1
+user:   MOVI  r20, 777
+        MOVI  r5, 1
+        CMPI  r5, 2                 ; nz = -1 must survive the trap
+        TRAP  5
+        B     lt, u1
+        TRAP  97
+u1:     MOVI  r6, 0
+        DIV   r7, r5, r6
+        MOVI  r8, 21870             ; page 10 (read-only)
+        LDW   r9, 0(r8)
+        CMPI  r9, 5
+        B     eq, u2
+        TRAP  96
+u2:     STW   r9, 0(r8)
+        MOVI  r8, 21869             ; the last tryte of memory: no fault
+        STT   r5, 0(r8)
+        LDT   r9, 0(r8)
+        CMPI  r9, 1
+        B     eq, u3
+        TRAP  95
+u3:     MOVI  r8, 24057             ; page 11, unmapped
+        LDW   r9, 0(r8)
+        LDW   r9, -1(r0)            ; device space
+        HALT
+        MOVI  r8, 21871
+        LDW   r9, 0(r8)             ; misaligned
+        .word 0                     ; illegal
+        LI    r8, 99999999
+        LDW   r9, 0(r8)             ; beyond PTLEN
+        RFE
+        TRAP  98
+        TRAP  99
+
+        .data
+m_exc:  .asciz "exc cause="
+m_val:  .asciz " val="
+m_r20:  .asciz "r20="
+m_done: .asciz "done\n"
+        .bss
+save:   .zero 15
+pt:     .zero 36

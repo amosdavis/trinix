@@ -1,0 +1,4 @@
+# error: imports must come first
+x = 1
+from tnn import argmax
+print(argmax([x]))

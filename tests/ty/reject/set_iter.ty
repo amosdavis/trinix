@@ -1,0 +1,3 @@
+# error: iterating over a set gives CPython's hash order
+for x in {"b", "a"}:
+    print(x)

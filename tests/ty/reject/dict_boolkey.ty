@@ -1,0 +1,4 @@
+# error: expected int, got bool
+d = {1: "one"}
+d[True] = "true"
+print(d)

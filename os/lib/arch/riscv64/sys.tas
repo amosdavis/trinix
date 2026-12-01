@@ -1,0 +1,330 @@
+; sys.tas - riscv64: system call stubs (the numbers are trivm's,
+; docs/OS.md), setjmp and longjmp, __sigtramp, __cas and the thread
+; entry. A call is ECALL with the number in a7 and the arguments where
+; the psABI puts them (a0..a3); the kernel's result comes back in a0, and
+; a negative one becomes -1 with errno set. Stubs generated from
+; arch/trivm/sys.tas's list.
+        .text
+        .global _exit, _fork, __thread_start, read, _write, _open, close
+        .global _wait, execve, getpid, sbrk, msleep, dup, pipe, chdir, mkdir
+        .global unlink, _fstat, kill, uptime, poweroff, lseek, _getcwd
+        .global procinfo, setpgid, _tcsetpgrp, dup2, getppid, rename, _ioctl
+        .global link, symlink, readlink, _lstat, _time, _sigaction
+        .global __sigtramp, alarm, pause, poll, getuid, geteuid, getgid
+        .global getegid, setuid, setgid, chmod, chown, umask, _access
+        .global _waitopt, getpgid, _atbase, ftruncate, truncate, _utime
+        .global _futimens, _fchmod, klogctl, _statfs, remount, setjmp
+        .global longjmp, modalloc, modload, modunload, _socketcall, _fcntl
+        .global _setsid, getsid, setresuid, setresgid, _corelimit, _rlimit
+        .global _thread_create, _thread_exit, _futex, gettid, _guard, __cas, __casi
+        .extern __errno, __pthread_main
+
+_exit:   LI    a7, 1
+        ECALL
+        J     sysret
+_fork:   LI    a7, 2
+        ECALL
+        J     sysret
+read:    LI    a7, 3
+        ECALL
+        J     sysret
+_write:  LI    a7, 4
+        ECALL
+        J     sysret
+_open:   LI    a7, 5
+        ECALL
+        J     sysret
+close:   LI    a7, 6
+        ECALL
+        J     sysret
+_wait:   LI    a7, 7
+        ECALL
+        J     sysret
+execve:  LI    a7, 8
+        ECALL
+        J     sysret
+getpid:  LI    a7, 9
+        ECALL
+        J     sysret
+sbrk:    LI    a7, 10
+        ECALL
+        J     sysret
+msleep:  LI    a7, 11
+        ECALL
+        J     sysret
+dup:     LI    a7, 12
+        ECALL
+        J     sysret
+pipe:    LI    a7, 13
+        ECALL
+        J     sysret
+chdir:   LI    a7, 14
+        ECALL
+        J     sysret
+mkdir:   LI    a7, 15
+        ECALL
+        J     sysret
+unlink:  LI    a7, 16
+        ECALL
+        J     sysret
+_fstat:  LI    a7, 17
+        ECALL
+        J     sysret
+kill:    LI    a7, 18
+        ECALL
+        J     sysret
+uptime:  LI    a7, 19
+        ECALL
+        J     sysret
+poweroff:  LI    a7, 20
+        ECALL
+        J     sysret
+lseek:   LI    a7, 21
+        ECALL
+        J     sysret
+_getcwd:  LI    a7, 22
+        ECALL
+        J     sysret
+procinfo:  LI    a7, 23
+        ECALL
+        J     sysret
+setpgid:  LI    a7, 24
+        ECALL
+        J     sysret
+_tcsetpgrp:  LI    a7, 25
+        ECALL
+        J     sysret
+dup2:    LI    a7, 26
+        ECALL
+        J     sysret
+getppid:  LI    a7, 27
+        ECALL
+        J     sysret
+rename:  LI    a7, 28
+        ECALL
+        J     sysret
+_ioctl:  LI    a7, 29
+        ECALL
+        J     sysret
+link:    LI    a7, 30
+        ECALL
+        J     sysret
+symlink:  LI    a7, 31
+        ECALL
+        J     sysret
+readlink:  LI    a7, 32
+        ECALL
+        J     sysret
+_lstat:  LI    a7, 33
+        ECALL
+        J     sysret
+_time:   LI    a7, 34
+        ECALL
+        J     sysret
+_sigaction:  LI    a7, 35
+        ECALL
+        J     sysret
+alarm:   LI    a7, 37
+        ECALL
+        J     sysret
+pause:   LI    a7, 38
+        ECALL
+        J     sysret
+poll:    LI    a7, 39
+        ECALL
+        J     sysret
+getuid:  LI    a7, 40
+        ECALL
+        J     sysret
+geteuid:  LI    a7, 41
+        ECALL
+        J     sysret
+getgid:  LI    a7, 42
+        ECALL
+        J     sysret
+getegid:  LI    a7, 43
+        ECALL
+        J     sysret
+setuid:  LI    a7, 44
+        ECALL
+        J     sysret
+setgid:  LI    a7, 45
+        ECALL
+        J     sysret
+chmod:   LI    a7, 46
+        ECALL
+        J     sysret
+chown:   LI    a7, 47
+        ECALL
+        J     sysret
+umask:   LI    a7, 48
+        ECALL
+        J     sysret
+_access:  LI    a7, 49
+        ECALL
+        J     sysret
+ftruncate:  LI    a7, 50
+        ECALL
+        J     sysret
+truncate:  LI    a7, 51
+        ECALL
+        J     sysret
+_utime:  LI    a7, 52
+        ECALL
+        J     sysret
+_futimens:  LI    a7, 53
+        ECALL
+        J     sysret
+_fchmod:  LI    a7, 54
+        ECALL
+        J     sysret
+_waitopt:  LI    a7, 55
+        ECALL
+        J     sysret
+getpgid:  LI    a7, 56
+        ECALL
+        J     sysret
+_atbase:  LI    a7, 57
+        ECALL
+        J     sysret
+klogctl:  LI    a7, 58
+        ECALL
+        J     sysret
+remount:  LI    a7, 60
+        ECALL
+        J     sysret
+_statfs:  LI    a7, 59
+        ECALL
+        J     sysret
+modalloc:  LI    a7, 61
+        ECALL
+        J     sysret
+modload:  LI    a7, 62
+        ECALL
+        J     sysret
+modunload:  LI    a7, 63
+        ECALL
+        J     sysret
+_socketcall:  LI    a7, 64
+        ECALL
+        J     sysret
+_fcntl:  LI    a7, 65
+        ECALL
+        J     sysret
+_setsid:  LI    a7, 66
+        ECALL
+        J     sysret
+getsid:  LI    a7, 67
+        ECALL
+        J     sysret
+setresuid:  LI    a7, 68
+        ECALL
+        J     sysret
+setresgid:  LI    a7, 69
+        ECALL
+        J     sysret
+_corelimit:  LI    a7, 70
+        ECALL
+        J     sysret
+_rlimit:  LI    a7, 76
+        ECALL
+        J     sysret
+_thread_create:  LI    a7, 71
+        ECALL
+        J     sysret
+gettid:  LI    a7, 74
+        ECALL
+        J     sysret
+_guard:  LI    a7, 75
+        ECALL
+        J     sysret
+
+; handlers return here, sp at the frame the kernel saved (mtrap.c)
+__sigtramp:
+        LI    a7, 36
+        ECALL
+_thread_exit:
+        LI    a7, 72
+        ECALL
+.Lnever: J     .Lnever
+; a new thread starts here, sp at the top of its stack (os/lib/pthread.c)
+__thread_start:
+        LI    s0, 0
+        CALL  __pthread_main
+        J     .Lnever
+; the futex call returns -errno as it is: libc's locks look at it
+_futex: LI    a7, 73
+        ECALL
+        RET
+
+; setjmp(env): sp, s0, ra and s1..s11 (jmp_buf is 14 longs); longjmp
+; restores them and returns val (1 for 0) from setjmp
+setjmp: SD    sp, 0(a0)
+        SD    s0, 8(a0)
+        SD    ra, 16(a0)
+        SD    s1, 24(a0)
+        SD    s2, 32(a0)
+        SD    s3, 40(a0)
+        SD    s4, 48(a0)
+        SD    s5, 56(a0)
+        SD    s6, 64(a0)
+        SD    s7, 72(a0)
+        SD    s8, 80(a0)
+        SD    s9, 88(a0)
+        SD    s10, 96(a0)
+        SD    s11, 104(a0)
+        LI    a0, 0
+        RET
+longjmp:
+        LD    sp, 0(a0)
+        LD    s0, 8(a0)
+        LD    ra, 16(a0)
+        LD    s1, 24(a0)
+        LD    s2, 32(a0)
+        LD    s3, 40(a0)
+        LD    s4, 48(a0)
+        LD    s5, 56(a0)
+        LD    s6, 64(a0)
+        LD    s7, 72(a0)
+        LD    s8, 80(a0)
+        LD    s9, 88(a0)
+        LD    s10, 96(a0)
+        LD    s11, 104(a0)
+        MV    a0, a1
+        BNEZ  a0, .Lljret
+        LI    a0, 1
+.Lljret: RET
+
+; long __cas(long *p, long old, long new): the old value of *p; *p = new
+; if it was old (LR/SC)
+__cas:  LR.D.AQRL t0, (a0)            ; fully ordered: locks are built on it
+        BNE   t0, a1, .Lcasdone
+        SC.D.AQRL t1, a2, (a0)
+        BNEZ  t1, __cas
+.Lcasdone:
+        MV    a0, t0
+        RET
+; int __casi(int *p, int old, int new): the same on a 4-byte int (an
+; int's neighbour must not be touched; LR.W sign-extends, as old is)
+__casi: SEXT.W a1, a1
+.Lcasi: LR.W.AQRL t0, (a0)
+        BNE   t0, a1, .Lcasidone
+        SC.W.AQRL t1, a2, (a0)
+        BNEZ  t1, .Lcasi
+.Lcasidone:
+        MV    a0, t0
+        RET
+
+; a negative result: errno (per thread: __errno, os/lib/stdlib.c) and -1
+sysret: BGEZ  a0, .Lsysok
+        ADDI  sp, sp, -16
+        SD    ra, 8(sp)
+        NEG   a0, a0
+        SD    a0, 0(sp)
+        CALL  __errno
+        LD    t0, 0(sp)
+        SW    t0, 0(a0)
+        LD    ra, 8(sp)
+        ADDI  sp, sp, 16
+        LI    a0, -1
+.Lsysok: RET

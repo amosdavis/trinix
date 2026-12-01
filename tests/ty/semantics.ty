@@ -1,0 +1,126 @@
+# Python's meaning where C differs: floor division, operand-returning
+# and/or, chained comparisons, left-to-right evaluation
+
+trace: list[int] = []
+
+
+def t(x: int) -> int:
+    trace.append(x)
+    return x
+
+
+def show(label: str, v: int) -> int:
+    print(label, v)
+    return v
+
+
+# // and % floor; the sign of % follows the divisor
+for a in [7, -7, 6, -6, 0, 1, -1, 13, -13]:
+    for b in [2, -2, 3, -3, 5, -5, 1, -1]:
+        print(a, b, a // b, a % b)
+print(-7 // 2, -7 % 2, 7 // -2, 7 % -2, -7 // -2, -7 % -2)
+x = 17
+x //= -5
+y = -17
+y %= 5
+print(x, y)
+
+# powers
+print(2 ** 0, 2 ** 1, (-3) ** 3, -3 ** 2, 2 ** 3 ** 2, 10 ** 12)
+
+# bit operators: Python's two's complement meaning
+for a in [12, -12, 5, -1, 0, 1000000]:
+    print(a & 10, a | 10, a ^ 10, ~a, a << 3, a >> 2, a & -a)
+print(True & False, True | False, True ^ True, ~int(True))
+
+# and / or return an operand
+print(0 or 5, 3 or 5, 0 and 5, 3 and 5, 0 or 0)
+print("" or "empty", "x" or "y", "" and "z", "a" and "b")
+e: list[int] = []
+print(e or [1, 2], [3] or [4], e and [5])
+print(True and 3 > 2, False or 1 > 2)
+n = 0
+if n == 0 or 10 // n > 1:
+    print("short-circuit or")
+if n != 0 and 10 // n > 1:
+    print("never")
+else:
+    print("short-circuit and")
+print(not "", not "a", not [0], not e)
+
+# comparisons chain, and the middle operand is evaluated once
+print(1 < 2 < 3, 1 < 3 < 2, 3 > 2 > 1 > 0, 1 == 1 != 2, 1 <= 1 < 1)
+print(t(1) < t(2) < t(3), trace)
+trace = []
+print(t(3) < t(2) < t(1), trace)
+trace = []
+print(t(1) == t(1) == t(2) == t(9), trace)
+
+# left to right: operands and arguments
+trace = []
+print(t(1) - t(2) * t(3), trace)
+trace = []
+print(show("a", 1) + show("b", 2) * show("c", 3))
+
+
+def three(a: int, b: int, c: int) -> int:
+    return a * 100 + b * 10 + c
+
+
+trace = []
+print(three(t(1), t(2), t(3)), trace)
+print(show("first", 1), show("second", 2), show("third", 3))
+trace = []
+print([t(4), t(5), t(6)], trace)
+
+# conditional expression
+for v in [-2, 0, 2]:
+    print("neg" if v < 0 else "zero" if v == 0 else "pos", v if v > 0 else -v)
+
+# abs, min, max
+print(abs(-5), abs(5), abs(0), min(3, 1, 2), max(3, 1, 2), min(-1, -1), max("b", "a", "c"))
+print(min([4, 2, 8]), max([4, 2, 8]), min(["pear", "apple"]))
+
+# truth of ints in conditions
+k = 3
+while k:
+    print("k", k)
+    k -= 1
+print(bool(0), bool(7), bool(""), bool("x"), bool(e), int(True), int("  -42 "), int("1_000"))
+
+# large ints within a 27-trit word
+big = 3 ** 26
+print(big, big // 2 * 2, big + big // 2, -big, 3812798742493 - 1, 1906399371246 * 2)
+
+# a call before a plain name: the name is read after the call
+cnt = 0
+
+
+def bump() -> int:
+    global cnt
+    cnt += 1
+    return cnt
+
+
+def pair(a: int, b: int) -> int:
+    return a * 10 + b
+
+
+print(pair(bump(), cnt), pair(cnt, bump()))
+print(cnt, bump(), cnt)
+print([bump(), cnt], f"{bump()} {cnt}", bump() - cnt, bump() // cnt, cnt - bump())
+ys = [1, 2, 3, 4]
+print(min(ys.pop(), len(ys)), ys.pop() + len(ys), len(ys) + ys.pop(), ys)
+zs = [5, 6]
+print(zs[bump() % 2], zs[cnt % 2], max(bump(), cnt))
+ws = [1, 2]
+alias = ws
+ws *= 2
+print(ws, alias, alias == ws)
+
+# bare expression statements are evaluated and dropped
+cnt
+1 + 2
+bump()
+cnt == 0
+print("cnt", cnt)

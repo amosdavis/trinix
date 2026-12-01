@@ -1,0 +1,26 @@
+# trinix build of dropbear (see TRINIX.md): the server, the client
+# (dbclient), dropbearkey and scp, each linked against this port's
+# libport.a and the crypto port's (libtomcrypt, libtommath,
+# curve25519.c), whose option headers (ports/crypto/dropbear) both use.
+dropbear_PROGS = dropbear dbclient dropbearkey scp
+DROPBEAR_MAIN_dropbear = svr-main
+DROPBEAR_MAIN_dbclient = cli-main
+DROPBEAR_MAIN_dropbearkey = dropbearkey
+DROPBEAR_MAIN_scp = scp
+DROPBEAR_MAINS = $(foreach p,$(dropbear_PROGS),src/$(DROPBEAR_MAIN_$(p)).c)
+# the rest; dbmulti and dropbearconvert (with keyimport, signkey_ossh) are not built
+dropbear_LIBSRC = $(filter-out $(DROPBEAR_MAINS) src/dbmulti.c src/dropbearconvert.c src/keyimport.c src/signkey_ossh.c,\
+                  $(patsubst ports/dropbear/%,%,$(wildcard ports/dropbear/src/*.c)))
+# both the server and the client: as dropbear's Makefile when it builds both
+$(OSO)/ports/dropbear/%.tas: TRC += -I ports/crypto/libtomcrypt/src/headers -I ports/crypto/libtommath -I ports/crypto/dropbear \
+    -DDROPBEAR_SERVER -DDROPBEAR_CLIENT
+DROPBEAR_TAS = $(patsubst %.c,$(OSO)/ports/dropbear/%.tas,$(dropbear_LIBSRC) $(DROPBEAR_MAINS))
+$(DROPBEAR_TAS): $(wildcard ports/crypto/libtomcrypt/src/headers/*.h) ports/dropbear/Makefile.trinix
+# explicit links (a pattern rule would link only this port's archive);
+# this port's archive first, so its genrandom (dbrandom.c) is the one used
+define DROPBEAR_LINK
+$(OSO)/ports/dropbear/$(1).$(X): $(OSO)/ports/dropbear/src/$(DROPBEAR_MAIN_$(1)).o $(OSO)/ports/dropbear/libport.a \
+        $(OSO)/ports/crypto/libport.a $(OSO)/lib/crt0.o $(OSO)/lib/libc.a $(OUT)/tld
+	$(TLD) $(PROG_LDFLAGS) -o $$@ $(OSO)/lib/crt0.o $$< $(OSO)/ports/dropbear/libport.a $(OSO)/ports/crypto/libport.a $(OSO)/lib/libc.a
+endef
+$(foreach p,$(dropbear_PROGS),$(eval $(call DROPBEAR_LINK,$(p))))

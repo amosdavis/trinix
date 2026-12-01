@@ -1,0 +1,3 @@
+# error: Tryton v1 has the modules
+import csv
+print(csv.QUOTE_ALL)

@@ -1,0 +1,193 @@
+#!/bin/sh
+# tests/ssh/run.sh - ssh into trinix from the host (ports/dropbear):
+# dropbear started at boot (/etc/rc.d, enabled by tests/lib/rc.conf),
+# the emulator forwarding a free host port to guest port 22, the host's
+# own ssh, scp and ssh-keygen. Key login as root (commands, exit
+# status, stdin), an interactive shell on a pty (tests/ssh/ssh_pty.py:
+# size and resize, line editing, ^C, top,
+# vi, UTF-8), password login as user (SHA-512-crypt, checked against
+# tests/lib/sha512crypt.py), scp both ways, and ssh and scp from trinix
+# to itself (the client, dbclient). Nothing leaves 127.0.0.1;
+# the host's ssh config, agent and known_hosts are not used.
+cd "$(dirname "$0")/../.."
+M=${1:-trivm}
+case $M in
+trivm) O=out/test-ssh; emu="-c 2"; bios=out/bios.trx ;;
+riscv64) O=out/test-rv64ssh; emu="-m rv64 --no-host-calls"; bios=out/riscv64/bios.elf ;;
+*) exit 2 ;;
+esac
+O=${TEST_SSH_OUT:-$O}
+case $O in /*) D=$O.img ;; *) D=$PWD/$O.img ;; esac   # absolute: the pkill below must not hit another checkout's guest
+rm -rf $O
+mkdir -p $O
+fail=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fail=1; }
+
+python3 -I tests/lib/sha512crypt.py --selftest > /dev/null || bad "host SHA-512-crypt self-test"
+ssh-keygen -q -t ed25519 -N '' -C test -f $O/id || exit 1
+PW=tern4ry-pass
+HASH=$(python3 -I tests/lib/sha512crypt.py "$PW" saltsaltsaltsalt)
+MACHINE=$M sh os/mkdisk.sh $D > /dev/null || exit 1
+out/tfs put $D tests/lib/autologin /etc/autologin
+out/tfs put $D tests/lib/rc.conf /etc/rc.conf     # httpd and dropbear on (/etc/rc.d)
+printf 'root::0:0:root:/root:/bin/sh\nuser:%s:1000:1000:trinix user:/home/user:/bin/sh\n' "$HASH" > $O/passwd
+out/tfs put $D $O/passwd /etc/passwd
+out/tfs mkdir $D /root/.ssh
+out/tfs put $D $O/id.pub /root/.ssh/authorized_keys
+out/tfs chmod $D 700 /root/.ssh
+out/tfs chmod $D 600 /root/.ssh/authorized_keys
+OPTS="-F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=no -o UserKnownHostsFile=$O/known_hosts -o LogLevel=ERROR -o ConnectTimeout=120"
+SSH_WAIT=300                                    # a wait of ssh_pty.py, for a loaded host
+export SSH_WAIT
+
+# the guest: wait until dropbear listens, then until the host is done
+printf '%s\n' 'while ! netstat | grep -q "[*]:22 "; do sleep 1; done; echo SSHD""-READY' \
+    '?^SSHD-READY' '?^SSH-TESTS-DONE' 'shutdown 0' |
+    TRIVM_FORWARDS=$O/fwd timeout 900 python3 -I tests/lib/drive.py -t 800 -- out/trivm $emu -n -N 0:22 -d $D $bios > $O/console.log 2>&1 &
+guest=$!
+# the emulator picks the host port for -N 0:22 and writes it to $O/fwd
+i=0
+while [ ! -s $O/fwd ] && [ $i -lt 600 ] && kill -0 $guest 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+read PORT g < $O/fwd || { echo "FAIL ssh: no port forward (console $O/console.log)"; kill $guest 2>/dev/null; exit 1; }
+SSH="ssh $OPTS -i $O/id -p $PORT"
+export SSH
+i=0
+while ! grep -q "^SSHD-READY" $O/console.log 2>/dev/null; do
+    sleep 1; i=$((i + 1))
+    if [ $i -ge 300 ] || ! kill -0 $guest 2>/dev/null; then
+        echo "FAIL dropbear did not start (console $O/console.log)"
+        kill $guest 2>/dev/null; pkill -f "trivm.*$D" 2>/dev/null
+        exit 1
+    fi
+done
+ms() { python3 -I -c 'import time; print(int(time.time() * 1000))'; }
+
+# key login, a command (the exec channel)
+t0=$(ms)
+got=$(timeout 120 $SSH root@127.0.0.1 'echo hi from $(uname -n); id' 2>&1)
+t1=$(ms)
+echo "$got" | grep -q "^hi from trinix" && echo "$got" | grep -q "uid=0(root)" \
+    && ok "key login, a command ($((t1 - t0)) ms with the handshake)" || bad "key login: $got"
+timeout 120 $SSH root@127.0.0.1 'exit 7' > /dev/null 2>&1
+[ $? -eq 7 ] && ok "exit status" || bad "exit status"
+got=$(printf 'line one\nline two\n' | timeout 120 $SSH root@127.0.0.1 'wc -l' 2>&1)
+[ "$(echo $got)" = "2" ] && ok "stdin to a command" || bad "stdin: $got"
+got=$(timeout 120 $SSH root@127.0.0.1 'ttyinfo -p' 2>&1)
+echo "$got" | grep -q "^pair: ok" && ok "pty pair in trinix (echo, UTF-8, ^C, hangup)" || bad "pty pair: $got"
+got=$(timeout 120 $SSH root@127.0.0.1 "crypttest '$PW' '\$6\$saltsaltsaltsalt'" 2>&1)
+insns=$(echo "$got" | sed -n 's/^crypttest: \(.*\) instructions/\1/p')
+echo "$got" | grep -qF "$HASH" && ok "libc crypt() = host SHA-512-crypt${insns:+ ($insns instructions)}" \
+    || bad "crypt: $got vs $HASH"
+
+# the client inside trinix (dbclient, also /bin/ssh): a key of its own,
+# then ssh and scp from trinix to its own dropbear
+got=$(timeout 300 $SSH root@127.0.0.1 'dropbearkey -t ed25519 -f /root/.ssh/id_dropbear > /dev/null 2>&1;
+    dropbearkey -y -f /root/.ssh/id_dropbear | grep "^ssh-" >> /root/.ssh/authorized_keys;
+    ssh -y root@127.0.0.1 "echo inner \$(whoami)" && echo hop > /tmp/hop.txt &&
+    scp -q /tmp/hop.txt root@127.0.0.1:/tmp/hop2.txt && cat /tmp/hop2.txt' 2>&1)
+echo "$got" | grep -q "^inner root" && echo "$got" | grep -q "^hop" \
+    && ok "ssh and scp from trinix (dbclient)" || bad "ssh from trinix: $got"
+
+# an interactive shell on a pty
+cat > $O/pty.txt <<EOF
+?# $
+>TTYINFO_MODES=1 ttyinfo\r
+?ttyinfo: tty=/dev/pts/[0-9] rows=24 cols=80
+>echo hellx\x7fo wor\x01X\x05ld\r
+?Xecho hello world
+?command not found
+>echo привет, мир\r
+?^привет, мир
+>sh -c 'echo start""ed; sleep 100'\r
+?^started
+>\x03
+?# $
+>echo after-ctrl-c\r
+?^after-ctrl-c
+>ttyinfo -w\r
+?waiting for SIGWINCH
+!size 30 100
+?rows=30 cols=100
+>top\r
+?PID
+>q
+?# $
+>vi /tmp/v.txt\r
+?(~[^~]*){15}
+>ihello from vi
+>\e
+>:wq\r
+?# $
+>cat /tmp/v.txt\r
+?^hello from vi
+>passwd\r
+?New password:
+>root-$PW\r
+?Retype new password:
+>root-$PW\r
+?# $
+>exit\r
+!end
+EOF
+t0=$(ms)
+timeout 300 python3 -I tests/ssh/ssh_pty.py $O/pty.txt -- $SSH -tt root@127.0.0.1 > $O/pty.log 2>&1
+rc=$?
+t1=$(ms)
+[ $rc -eq 0 ] && ok "interactive shell: size, resize, line editing, UTF-8, ^C, top, vi, passwd ($((t1 - t0)) ms)" \
+    || { bad "interactive shell (log $O/pty.log)"; tail -5 $O/pty.log; }
+
+# password login as root, with the password passwd set in the session above
+cat > $O/pwroot.txt <<EOF
+?assword:
+>root-$PW\r
+?# $
+>id\r
+?uid=0\\(root\\)
+>exit\r
+!end
+EOF
+timeout 300 python3 -I tests/ssh/ssh_pty.py $O/pwroot.txt -- ssh $OPTS -o PubkeyAuthentication=no \
+    -o PreferredAuthentications=password -o NumberOfPasswordPrompts=1 -p $PORT -tt root@127.0.0.1 > $O/pwroot.log 2>&1
+rc=$?
+timeout 120 $SSH root@127.0.0.1 'grep "^root:" /etc/shadow' > $O/root-passwd.txt 2>&1
+[ $rc -eq 0 ] && grep -q '^root:\$6\$[./0-9A-Za-z]\{16\}\$[./0-9A-Za-z]\{86\}:' $O/root-passwd.txt \
+    && ok "passwd in an ssh session, then password login as root" \
+    || { bad "root password (logs $O/pwroot.log, $O/root-passwd.txt)"; tail -5 $O/pwroot.log; }
+
+# password login as user (no key offered)
+cat > $O/pw.txt <<EOF
+?assword:
+>wrong\r
+?assword:
+>$PW\r
+?\\$ $
+>id\r
+?uid=1000\\(user\\)
+>exit\r
+!end
+EOF
+t0=$(ms)
+timeout 300 python3 -I tests/ssh/ssh_pty.py $O/pw.txt -- ssh $OPTS -o PubkeyAuthentication=no \
+    -o PreferredAuthentications=password -o NumberOfPasswordPrompts=2 -p $PORT -tt user@127.0.0.1 > $O/pw.log 2>&1
+rc=$?
+t1=$(ms)
+[ $rc -eq 0 ] && ok "password login as user, a wrong one refused first ($((t1 - t0)) ms)" \
+    || { bad "password login (log $O/pw.log)"; tail -5 $O/pw.log; }
+
+# scp both ways (the original scp protocol: dropbear has no sftp server)
+python3 -I -c 'import random; r = random.Random(7); print("\n".join("line %d %s" % (i, r.random()) for i in range(1500)))' > $O/up.txt
+timeout 300 scp -O $OPTS -i $O/id -P $PORT -q $O/up.txt root@127.0.0.1:/tmp/up.txt > $O/scp.log 2>&1 &&
+timeout 300 scp -O $OPTS -i $O/id -P $PORT -q root@127.0.0.1:/tmp/up.txt $O/down.txt >> $O/scp.log 2>&1 &&
+cmp -s $O/up.txt $O/down.txt && ok "scp -O up and down ($(wc -c < $O/up.txt | tr -d ' ') bytes)" \
+    || { bad "scp"; cat $O/scp.log; }
+
+if ! timeout 120 $SSH root@127.0.0.1 'echo SSH-TESTS""-DONE > /dev/console' > /dev/null 2>&1; then
+    bad "could not signal the guest to shut down"
+    kill "$guest" 2>/dev/null
+    pkill -f "trivm.*$D" 2>/dev/null
+fi
+wait $guest
+grep -q "trinix: shutdown" $O/console.log || bad "guest shutdown (console $O/console.log)"
+[ $fail -eq 0 ] && rm -rf $O && rm -f $D
+exit $fail

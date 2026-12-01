@@ -1,0 +1,31 @@
+# urllib.request.urlopen from a server on the host (tests/ty/net/server.py);
+# sys.argv[1] is its URL: 127.0.0.1 for CPython, 10.0.2.2 in trinix
+import sys
+import urllib.request
+import urllib.error
+
+base = sys.argv[1]
+with urllib.request.urlopen(base + "/hello.txt") as r:
+    print(r.status, r.reason, r.read())
+body = urllib.request.urlopen(base + "/big.txt").read()
+lines = body.decode().split("\n")
+print(len(body), len(lines), lines[0], lines[-2])
+r2 = urllib.request.urlopen(base + "/bytes.bin")
+data = r2.read()
+want = b""
+for i in range(256):
+    want += bytes([i])
+print(len(data), data[:4], data[-4:], r2.read(), r2.getcode(), data == want * 4)
+print(urllib.request.urlopen(base + "/sub").read().decode().strip())
+try:
+    urllib.request.urlopen(base + "/missing.txt")
+except urllib.error.HTTPError as e:
+    print("HTTPError", e.code, e, repr(e), isinstance(e, urllib.error.URLError), isinstance(e, OSError))
+try:
+    urllib.request.urlopen("gopher://example/")
+except urllib.error.URLError as e:
+    print(e, repr(e))
+try:
+    urllib.request.urlopen("no-scheme")
+except ValueError as e:
+    print(e)

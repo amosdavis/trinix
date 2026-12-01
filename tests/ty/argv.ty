@@ -1,0 +1,25 @@
+# sys.argv and sys.exit (tests/ty/argv.args has the arguments)
+import sys
+
+print(len(sys.argv), sys.argv[1:], sys.argv[0].endswith("argv.ty"))
+total = 0
+for a in sys.argv[1:]:
+    if a.isdigit():
+        total += int(a)
+print("sum", total)
+try:
+    sys.exit(3)
+except SystemExit as e:
+    print("caught", repr(e), e)
+try:
+    sys.exit("a message")
+except Exception:
+    print("SystemExit is not an Exception")
+except BaseException as e:
+    print("BaseException", e)
+try:
+    print("exiting with", total // 10)
+    sys.exit(total // 10)
+finally:
+    print("finally runs first")
+print("not reached")

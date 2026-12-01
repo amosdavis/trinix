@@ -1,0 +1,93 @@
+import os
+import sqlite3
+
+DB = "sqlites.db"
+if os.path.exists(DB):
+    os.remove(DB)
+con = sqlite3.connect(DB)
+cur = con.cursor()
+cur.execute("CREATE TABLE pkg (id INTEGER PRIMARY KEY, name TEXT UNIQUE, size INTEGER, sum BLOB)")
+print(cur.rowcount, con.in_transaction)
+cur.execute("INSERT INTO pkg (name, size, sum) VALUES (?, ?, ?)", ("libc", 120, b"\x00\xff"))
+print(cur.rowcount, cur.lastrowid, con.in_transaction)
+rows: list[tuple[str, int]] = [("zlib", 40), ("sqlite", 900), ("Привет", 7)]
+cur.executemany("INSERT INTO pkg (name, size) VALUES (?, ?)", rows)
+print(cur.rowcount, con.total_changes)
+con.commit()
+print(con.in_transaction)
+
+back: list[tuple[int, str, int]] = con.execute("SELECT id, name, size FROM pkg ORDER BY id").fetchall()
+print(back)
+one: tuple[int] = con.execute("SELECT count(*) FROM pkg WHERE size > ?", (50,)).fetchone()
+print(one[0])
+blob: tuple[bytes] = con.execute("SELECT sum FROM pkg WHERE name = 'libc'").fetchone()
+print(blob)
+cur.execute("SELECT name FROM pkg ORDER BY size")
+first: list[tuple[str]] = cur.fetchmany(2)
+rest: list[tuple[str]] = cur.fetchall()
+print(first, rest, cur.rowcount)
+
+# rows not committed are gone after rollback
+con.execute("DELETE FROM pkg WHERE size < ?", (100,))
+con.rollback()
+n: tuple[int] = con.execute("SELECT count(*) FROM pkg").fetchone()
+print(n)
+
+# with con: commits on success, rolls back on an error
+with con:
+    con.execute("UPDATE pkg SET size = size + 1 WHERE name = ?", ("zlib",))
+try:
+    with con:
+        con.execute("UPDATE pkg SET size = 0")
+        con.execute("INSERT INTO pkg (name) VALUES ('libc')")
+except sqlite3.IntegrityError as e:
+    print("IntegrityError:", e)
+sizes: list[tuple[int]] = con.execute("SELECT size FROM pkg ORDER BY id").fetchall()
+print(sizes)
+
+# errors: CPython's classes, SQLite's messages
+try:
+    con.execute("SELECT * FROM nope")
+except sqlite3.OperationalError as e:
+    print("OperationalError:", e)
+try:
+    con.execute("SELEKT 1")
+except sqlite3.Error as e:
+    print("Error:", e)
+try:
+    con.execute("SELECT ? + ?", (1,))
+except sqlite3.ProgrammingError as e:
+    print("ProgrammingError:", e)
+try:
+    con.execute("SELECT 1; SELECT 2")
+except sqlite3.ProgrammingError as e:
+    print("ProgrammingError:", e)
+try:
+    con.executemany("SELECT ?", [(1,), (2,)])
+except sqlite3.ProgrammingError as e:
+    print("ProgrammingError:", e)
+
+con.executescript("""
+    CREATE TABLE dep (pkg TEXT, needs TEXT);
+    INSERT INTO dep VALUES ('sqlite', 'libc');
+    INSERT INTO dep VALUES ('zlib', 'libc');
+""")
+deps: list[tuple[str, str]] = con.execute("SELECT * FROM dep ORDER BY pkg").fetchall()
+print(deps, con.in_transaction)
+con.close()
+try:
+    con.execute("SELECT 1")
+except sqlite3.ProgrammingError as e:
+    print("ProgrammingError:", e)
+
+# the file is there for the next connection
+con2 = sqlite3.connect(DB)
+names: list[tuple[str]] = con2.execute("SELECT name FROM pkg ORDER BY name").fetchall()
+print(names)
+con2.close()
+os.remove(DB)
+
+mem = sqlite3.connect(":memory:")
+x: tuple[int, str] = mem.execute("SELECT 6 * 7, upper('ok')").fetchone()
+print(x)
+mem.close()

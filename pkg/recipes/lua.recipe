@@ -1,0 +1,11 @@
+# Lua 5.4.7, ports/lua (ports/lua/TRINIX.md)
+name = lua
+version = 5.4.7
+revision = 1
+summary = Lua 5.4, a small scripting language: lua FILE runs a script, lua alone a prompt
+license = MIT
+homepage = https://www.lua.org
+machines = trivm riscv64
+depends =
+file = bin/lua {build}/ports/lua/lua.{x}
+link = bin/lua

@@ -1,0 +1,3 @@
+# error: cannot import name 'fromfd' from 'socket'
+from socket import fromfd
+print(fromfd)

@@ -1,0 +1,15 @@
+"""input() and shutil.disk_usage(): a line at a time from stdin, the
+prompt on stdout, EOFError at the end; the sizes differ between trinix
+(trytes) and the host (bytes), so only their order is printed."""
+import shutil
+
+name = input("name? ")
+print("hello", name)
+print(repr(input()))
+print(repr(input("")))
+try:
+    input("more? ")
+except EOFError:
+    print("EOFError")
+total, used, free = shutil.disk_usage("/")
+print(total > 0, 0 <= free <= total, used <= total)

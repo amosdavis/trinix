@@ -1,0 +1,5 @@
+# error: while ... else is not in Tryton v1
+while False:
+    pass
+else:
+    pass

@@ -1,0 +1,982 @@
+"""serve.ty - TriLM 99M behind an OpenAI-compatible HTTP API, in Tryton.
+
+    ty /usr/share/nn/serve.ty [PORT] [--no-reuse] [-np SLOTS] [-c CONTEXT] [--max-conns N]
+
+GET /health, GET /v1/models, POST /v1/completions and
+/v1/chat/completions, with "stream": true as server-sent events. TriLM
+is a base model: a chat becomes a transcript ("User: ...\\nAssistant:")
+that stops at the next "\\nUser:".
+
+Like llama.cpp's server: one process, one select() loop over
+non-blocking sockets. Up to --max-conns connections at once (default
+64; fewer when the soft limit on open files, /proc/self/limits, leaves
+no room for them), HTTP/1.1 keep-alive (a stream on a kept connection
+is chunked). Generations run
+in slots (-np, default 3), each with a KV cache of its own of CONTEXT /
+SLOTS positions (-c, default 384: 128 each); the slots take turns a
+token at a time, and the other requests (models, health, errors) are
+answered between two tokens. A request that finds every slot busy
+waits its turn. Each slot keeps the keys and values of its last
+request: one that starts with the same tokens (a chat that goes on)
+goes to that slot and computes only the rest. --no-reuse turns that off.
+
+Request fields: prompt (a string, or a list of one string or of token
+ids), messages (content a string or text parts), max_tokens or
+max_completion_tokens (default: the rest of the context), temperature
+(default 1; 0 takes the most likely token), seed (default: from
+os.urandom), stop (a string or a list), stream,
+stream_options.include_usage, n (only 1); the penalties on the last
+repeat_last_n (64) tokens: repetition_penalty or repeat_penalty (1.3,
+as trilm.ty; 1 turns it off), frequency_penalty and presence_penalty
+(0). Others are ignored. Tryton v1 has no dicts and no floats, so the
+JSON is scanned by hand ("temperature": 0.7 becomes 700 thousandths);
+text a Tryton str cannot hold (code points above 9841) arrives as '?'.
+
+Under CPython (tests/ty/pyrun.py) the same file answers the same,
+token for token (tests/openai/run.sh). Tryton v1 cannot import a
+module of its own, so the server is one file."""
+import os
+import sys
+import socket
+import select
+from tnn import Model, load, encode, piece, embed, attn, mlp, head, logit, set_logit, sample, slots, use_slot
+
+MODEL = "/var/db/nn/trilm99m.tlm"
+MAXHEAD = 16384
+MAXBODY = 65536
+FILES = 6                   # files besides the connections: 3 std, the model, the listener, /proc
+OUTMAX = 16384              # a stream with more unsent waits (a slow reader)
+IDLE = 30                   # seconds a kept connection may wait for its next request
+TIMEOUT = 60                # seconds for a request to arrive, or for a reader to take something
+BADJSON = "We could not parse the JSON body of your request"
+HEX = b"0123456789abcdefABCDEF"
+ESC = b'"\\/bfnrt'
+ESCTO = b'"\\/\x08\x0c\n\r\t'
+
+
+class BadRequest(Exception): pass           # 400
+class ContextFull(BadRequest): pass         # 400, context_length_exceeded
+class Refused(Exception): pass              # "CODE message": 404, 405, 411, 413
+
+
+# ---- JSON in: the body's bytes as (path, value) pairs ----
+
+def ws(b: bytes, i: int) -> int:
+    while i < len(b) and (b[i] == 32 or b[i] == 10 or b[i] == 13 or b[i] == 9):
+        i += 1
+    return i
+
+def expect(b: bytes, i: int, c: int, what: str) -> int:
+    i = ws(b, i)
+    if i >= len(b) or b[i] != c:
+        raise BadRequest(f"{BADJSON}: expected {what} at byte {i}")
+    return i + 1
+
+def putcp(out: list[int], cp: int) -> None:
+    """code point cp as UTF-8; '?' for what a Tryton str cannot hold"""
+    if cp <= 0 or cp > 9841:
+        out.append(63)
+    elif cp < 128:
+        out.append(cp)
+    elif cp < 2048:
+        out += [192 + cp // 64, 128 + cp % 64]
+    else:
+        out += [224 + cp // 4096, 128 + cp // 64 % 64, 128 + cp % 64]
+
+def utf8char(b: bytes, i: int, out: list[int]) -> int:
+    """the UTF-8 character at b[i] into out, checked ('?' if broken); the next i"""
+    c = b[i]
+    k = 1 if 194 <= c < 224 else 2 if 224 <= c < 240 else 3 if 240 <= c < 245 else 0
+    if c < 128 or k == 0:
+        putcp(out, c if c < 128 else 63)
+        return i + 1
+    cp = c % (64 // 2 ** k)
+    for j in range(k):
+        i += 1
+        if i >= len(b) or b[i] < 128 or b[i] >= 192:
+            out.append(63)
+            return i
+        cp = cp * 64 + b[i] - 128
+    putcp(out, 0 if k == 2 and cp < 2048 else cp)          # 0: overlong
+    return i + 1
+
+def text(b: bytes) -> str:
+    """bytes as a str, never failing (see utf8char)"""
+    out: list[int] = []
+    i = 0
+    while i < len(b):
+        i = utf8char(b, i, out)
+    return bytes(out).decode()
+
+def hex4(b: bytes, i: int) -> int:
+    v = 0
+    for j in range(4):
+        d = HEX.find(b[i + j:i + j + 1]) if i + j < len(b) else -1
+        if d < 0:
+            raise BadRequest(f"{BADJSON}: a bad \\u escape")
+        v = v * 16 + (d if d < 16 else d - 6)
+    return v
+
+def jstring(b: bytes, i: int) -> tuple[str, int]:
+    i = expect(b, i, 34, "a string")
+    out: list[int] = []
+    while True:
+        if i >= len(b):
+            raise BadRequest(f"{BADJSON}: a string does not end")
+        c = b[i]
+        if c == 34:
+            return bytes(out).decode(), i + 1
+        if c != 92:
+            i = utf8char(b, i, out)
+            continue
+        e = b[i + 1:i + 2]
+        i += 2
+        if e == b"u":
+            cp = hex4(b, i)
+            i += 4
+            if 55296 <= cp < 56320 and b[i:i + 2] == b"\\u" and 56320 <= hex4(b, i + 2) < 57344:
+                i += 6
+                cp = 65536                      # a surrogate pair: beyond a str
+            putcp(out, cp)
+        elif len(e) == 1 and e in ESC:
+            out.append(ESCTO[ESC.find(e)])
+        else:
+            raise BadRequest(f"{BADJSON}: a bad escape")
+
+def flat(b: bytes, i: int, path: str, depth: int, keys: list[str], vals: list[str]) -> int:
+    """the value at b[i] as pairs: keys "a.0.b", vals kind + text (kind s:
+    a string, n: a number as written, w: true, false or null); the next i"""
+    i = ws(b, i)
+    c = b[i] if i < len(b) else 0
+    if c == 123 or c == 91:                     # an object or an array
+        if depth > 20:
+            raise BadRequest(f"{BADJSON}: nested too deep")
+        i += 1
+        n = 0
+        while True:
+            i = ws(b, i)
+            if i < len(b) and b[i] == c + 2:    # } or ]
+                return i + 1
+            if n > 0:
+                i = expect(b, i, 44, "','")
+            k = str(n)
+            if c == 123:
+                k, i = jstring(b, i)
+                i = expect(b, i, 58, "':'")
+            i = flat(b, i, path + "." + k if path else k, depth + 1, keys, vals)
+            n += 1
+    keys.append(path)
+    if c == 34:
+        s, i = jstring(b, i)
+        vals.append("s" + s)
+        return i
+    for w in ["true", "false", "null"]:
+        if b[i:i + len(w)] == w.encode():
+            vals.append("w" + w)
+            return i + len(w)
+    at = i
+    while i < len(b) and b[i:i + 1] in b"0123456789+-.eE":
+        i += 1
+    if i == at:
+        raise BadRequest(f"{BADJSON}: expected a value at byte {i}")
+    vals.append("n" + b[at:i].decode())
+    return i
+
+def number(s: str, name: str, unit: int) -> int:
+    """a JSON number times unit (1 or 1000), rounded; big ones saturate"""
+    t = s.lower()[1:] if s.startswith("-") else s.lower()
+    exp = 0
+    if "e" in t:
+        e = t[t.find("e") + 1:]
+        t = t[:t.find("e")]
+        sign = -1 if e.startswith("-") else 1
+        if e.startswith("-") or e.startswith("+"):
+            e = e[1:]
+        if not e.isdigit() or len(e) > 3:
+            raise BadRequest(f"'{name}' is not a number")
+        exp = sign * int(e)
+    if "." in t:
+        exp -= len(t) - 1 - t.find(".")
+        t = t[:t.find(".")] + t[t.find(".") + 1:]
+    if not t.isdigit():
+        raise BadRequest(f"'{name}' is not a number")
+    m = 0
+    for c in t:
+        m = min(m * 10 + ord(c) - 48, 10 ** 12)
+    while unit > 1:
+        unit //= 10
+        exp += 1
+    for k in range(exp):
+        m = min(m * 10, 10 ** 12)
+    if exp < 0:
+        d = 10 ** min(-exp, 13)
+        m = (m + d // 2) // d
+    return -m if s.startswith("-") else m
+
+
+# ---- the request ----
+
+q_prompt = ""
+q_tokens: list[int] = []
+q_roles: list[str] = []
+q_said: list[str] = []
+q_max = -1
+q_temp = 1000
+q_seed = -1
+q_stream = False
+q_usage = False
+q_stops: list[str] = []
+q_rep = 1300                # the penalties: see penalize()
+q_window = 64
+q_freq = 0
+q_pres = 0
+NUMS = ["max_tokens", "max_completion_tokens", "seed", "n", "repeat_last_n",     # integers
+        "temperature", "frequency_penalty", "presence_penalty", "repetition_penalty", "repeat_penalty"]
+
+def parse(b: bytes, chat: bool) -> None:
+    global q_prompt, q_tokens, q_roles, q_said, q_max, q_temp, q_seed, q_stream, q_usage, q_stops, \
+        q_rep, q_window, q_freq, q_pres
+    keys: list[str] = []
+    vals: list[str] = []
+    if b[ws(b, 0):ws(b, 0) + 1] != b"{":
+        raise BadRequest(f"{BADJSON}: expected an object")
+    i = flat(b, 0, "", 0, keys, vals)
+    if ws(b, i) != len(b):
+        raise BadRequest(f"{BADJSON}: extra data at byte {ws(b, i)}")
+    q_prompt, q_tokens, q_roles, q_said, q_stops = "", [], [], [], []
+    q_max, q_temp, q_seed, q_stream, q_usage = -1, 1000, -1, False, False
+    q_rep, q_window, q_freq, q_pres = 1300, 64, 0, 0
+    prompts = 0
+    for j in range(len(keys)):
+        k = keys[j]
+        p = k.split(".")
+        kind = vals[j][:1]
+        v = vals[j][1:]
+        if vals[j] == "wnull":
+            continue
+        if p[0] in NUMS:
+            if k != p[0] or kind != "n":
+                raise BadRequest(f"'{p[0]}' must be a number")
+            x = number(v, k, 1 if NUMS.index(k) < 5 else 1000)
+            if k == "temperature":
+                q_temp = max(0, min(x, 2000))
+            elif k == "seed":
+                q_seed = x % 2147483647
+            elif k == "n" and x != 1:
+                raise BadRequest("only n = 1 is supported")
+            elif k == "frequency_penalty":
+                q_freq = max(-2000, min(x, 2000))
+            elif k == "presence_penalty":
+                q_pres = max(-2000, min(x, 2000))
+            elif x < 0 or x == 0 and k.endswith("_penalty"):
+                raise BadRequest(f"'{k}' must be above 0" if k.endswith("_penalty") else f"'{k}' must be at least 0")
+            elif k.endswith("_penalty"):
+                q_rep = x
+            elif k == "repeat_last_n":
+                q_window = x
+            elif k != "n":
+                q_max = x
+        elif k == "stream" or k == "stream_options.include_usage":
+            if kind != "w":
+                raise BadRequest(f"'{k}' must be a boolean")
+            q_stream = v == "true" if k == "stream" else q_stream
+            q_usage = v == "true" if k != "stream" else q_usage
+        elif p[0] == "stop":
+            if kind != "s" or len(p) > 2:
+                raise BadRequest("'stop' must be a string or an array of strings")
+            if v != "":
+                q_stops.append(v)
+        elif p[0] == "prompt" and not chat:
+            if kind == "s" and len(p) <= 2:
+                q_prompt = v
+                prompts += 1
+            elif kind == "n" and len(p) == 2:
+                q_tokens.append(number(v, "prompt", 1))
+            else:
+                raise BadRequest("'prompt' must be a string, an array of strings or an array of tokens")
+        elif p[0] == "messages" and chat:
+            if len(p) < 3 or not p[1].isdigit():
+                raise BadRequest("'messages' must be an array of objects")
+            n = int(p[1])
+            while len(q_roles) <= n:
+                q_roles.append("")
+                q_said.append("")
+            if k == f"messages.{n}.role" and kind == "s":
+                q_roles[n] = v
+            elif kind == "s" and (len(p) == 3 or len(p) == 5 and p[4] == "text") and p[2] == "content":
+                q_said[n] = q_said[n] + "\n" + v if q_said[n] else v
+    if prompts > 1 or (prompts > 0 and len(q_tokens) > 0):
+        raise BadRequest("only one prompt per request")
+    if chat and (len(q_roles) == 0 or "" in q_roles):
+        raise BadRequest("'messages' must be a non-empty array of messages with a 'role'")
+
+
+# ---- JSON out ----
+
+def jesc(s: str) -> bytes:
+    """s as UTF-8 for inside a JSON string"""
+    b = s.encode()
+    out: list[int] = []
+    for c in b:
+        if c == 34 or c == 92:
+            out += [92, c]
+        elif c < 32 and bytes([c]) in ESCTO:
+            out += [92, ESC[ESCTO.find(bytes([c]))]]
+        elif c < 32:
+            out += [92, 117, 48, 48, 48 + c // 16, HEX[c % 16]]
+        else:
+            out.append(c)
+    return bytes(out)
+
+def jstr(s: str) -> bytes:
+    return b'"' + jesc(s) + b'"'
+
+def num(n: int) -> bytes:
+    return str(n).encode()
+
+
+# ---- the model ----
+
+def lehmer(x: int) -> int:
+    """x * 48271 mod 2^31 - 1 (Schrage: no product above 2^31)"""
+    x = 48271 * (x % 44488) - 3399 * (x // 44488)
+    return x + 2147483647 if x < 0 else x
+
+def layers(m: Model, pos: int) -> None:
+    for l in range(m.nlayers):
+        attn(m, l, pos)
+        mlp(m, l)
+
+def penalize(recent: list[int], rep: int, freq: int, pres: int) -> None:
+    """on the last logits, each token of recent once: trilm.ty's repetition
+    penalty (llama.cpp's repeat_penalty: the logit divided by rep/1000
+    when positive, else multiplied), then OpenAI's frequency and presence
+    penalties (thousandths of a logit, whose unit is 3^-9)"""
+    for j in range(len(recent)):
+        t = recent[j]
+        if recent.index(t) < j:
+            continue
+        v = logit(m, t)
+        v = v * 1000 // rep if v > 0 else -(-v * rep // 1000)
+        c = 0
+        for u in recent:
+            c += 1 if u == t else 0
+        set_logit(m, t, v - (freq * c + pres) * 19683 // 1000)
+
+def held(t: str, stops: list[str]) -> int:
+    """the length of the longest end of t that may begin a stop string"""
+    best = 0
+    for s in stops:
+        h = min(len(s) - 1, len(t))
+        while h > best:
+            if t.endswith(s[:h]):
+                best = h
+            h -= 1
+    return best
+
+def transcript() -> str:
+    parts: list[str] = []
+    for j in range(len(q_roles)):
+        r = q_roles[j]
+        who = "Assistant" if r == "assistant" else "System" if r == "system" or r == "developer" else \
+            "Tool" if r == "tool" else "User"
+        parts.append(f"{who}: {q_said[j].strip()}\n")
+    parts.append("Assistant:")
+    return "".join(parts)
+
+def prepare(body: bytes, chat: bool) -> list[int]:
+    """the request's fields into q_*; its prompt as tokens, checked"""
+    parse(body, chat)
+    ids = q_tokens if len(q_tokens) > 0 else encode(m, transcript() if chat else q_prompt)
+    if len(ids) == 0:
+        ids = [m.eos]                       # an empty prompt: the start of a text
+    for t in ids:
+        if t < 0 or t >= m.vocab:
+            raise BadRequest(f"token {t} is not in the vocabulary (0 to {m.vocab - 1})")
+    if len(ids) >= m.ctx:
+        raise ContextFull(f"This model's maximum context length is {m.ctx} tokens. However, your prompt is {len(ids)} tokens.")
+    return ids
+
+
+# ---- slots: a request in progress, each with a KV cache of its own ----
+
+TEMP = 0                    # s_par: the request's numbers
+REP = 1
+WINDOW = 2
+FREQ = 3
+PRES = 4
+CHAT = 5
+STREAM = 6
+USAGE = 7
+END = b',"logprobs":null,"finish_reason":'
+s_conn: list[int] = []          # the connection (c_id) served; -1: free
+s_fed: list[list[int]] = []     # the tokens whose keys and values are in the slot, by position
+s_used: list[int] = []          # when it last took a request: the least recently used goes first
+s_ids: list[list[int]] = []     # the prompt
+s_pos: list[int] = []           # the next position to compute
+s_tok: list[int] = []           # the token to feed there once the prompt is in
+s_n: list[int] = []             # the most tokens to write
+s_got: list[int] = []           # tokens written
+s_x: list[int] = []             # the random state
+s_par: list[list[int]] = []
+s_recent: list[list[int]] = []  # the tokens the penalties see
+s_pending: list[str] = []       # text held back: it may begin a stop string
+s_outs: list[list[str]] = []    # the answer's text so far
+s_stops: list[list[str]] = []
+s_meta: list[bytes] = []        # the start of each JSON answer or chunk
+s_pre: list[bytes] = []         # a stream chunk around the text
+s_post: list[bytes] = []
+
+def common(s: int, ids: list[int]) -> int:
+    """how many tokens of ids (all but the last) slot s has in its cache"""
+    k = 0
+    fed = s_fed[s]
+    while reuse and k < len(fed) and k < len(ids) - 1 and fed[k] == ids[k]:
+        k += 1
+    return k
+
+def start(c: int) -> None:
+    """the generation connection c asked for, in the free slot with the
+    longest start of its prompt in the cache, then the least recently used"""
+    global served
+    chat = c_chat[c] == 1
+    ids = prepare(c_body[c], chat)
+    s = -1
+    for t in range(len(s_conn)):
+        if s_conn[t] < 0 and (s < 0 or common(t, ids) > common(s, ids) or
+                              common(t, ids) == common(s, ids) and s_used[t] < s_used[s]):
+            s = t
+    k = common(s, ids)
+    n = m.ctx - len(ids) if q_max < 0 else min(q_max, m.ctx - len(ids))
+    x = q_seed
+    if x < 0:
+        x = 0
+        for b in os.urandom(4):
+            x = x * 256 + b
+        x = x % 2147483647
+    served += 1
+    meta = (b'{"id":"chatcmpl-' if chat else b'{"id":"cmpl-') + num(served) + b'","object":"' + \
+        (b"chat.completion" if chat else b"text_completion") + (b".chunk" if chat and q_stream else b"") + \
+        b'","created":' + num(now()) + b',"model":' + jstr(name) + b',"choices":['
+    s_conn[s] = c_id[c]
+    s_fed[s] = s_fed[s][:k]
+    s_used[s] = served
+    s_ids[s] = ids
+    s_pos[s] = k
+    s_tok[s] = ids[-1]
+    s_n[s] = n
+    s_got[s] = 0
+    s_x[s] = max(x, 1)                  # 0 would stay 0 in lehmer
+    s_par[s] = [q_temp, q_rep, q_window, q_freq, q_pres, 1 if chat else 0, 1 if q_stream else 0, 1 if q_usage else 0]
+    s_recent[s] = ids[max(0, len(ids) - q_window):]
+    s_pending[s] = ""
+    said: list[str] = []
+    s_outs[s] = said
+    s_stops[s] = ["\nUser:"] + q_stops if chat else q_stops
+    s_meta[s] = meta
+    c_note[c] = f"slot {s}, {k} cached"
+    use_slot(m, s)
+    piece(m, flush)                 # piece() may hold a partial UTF-8 character: drop it
+    if q_stream:
+        put(c, b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n" +
+            (b"Transfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n" if c_keep[c] == 1 else b"Connection: close\r\n\r\n"))
+        c_chunk[c] = c_keep[c]
+        if chat:
+            put(c, b"data: " + meta + b'{"index":0,"delta":{"role":"assistant","content":""}' + END + b"null}]}\n\n")
+        s_pre[s] = b"data: " + meta + (b'{"index":0,"delta":{"content":"' if chat else b'{"text":"')
+        s_post[s] = (b'"}' if chat else b'","index":0') + END + b"null}]}\n\n"
+    if n == 0:
+        finish(s, "length")
+
+def emit(s: int, t: str) -> None:
+    """text for slot s's answer; in a stream also a chunk"""
+    if s_par[s][CHAT] == 1 and len(s_outs[s]) == 0:
+        t = t.lstrip()
+    if t != "":
+        s_outs[s].append(t)
+        if s_par[s][STREAM] == 1:
+            put(c_id.index(s_conn[s]), s_pre[s] + jesc(t) + s_post[s])
+
+def step(s: int) -> None:
+    """one token of slot s: a token of the prompt into the cache, or the next of the answer"""
+    use_slot(m, s)
+    ids = s_ids[s]
+    pos = s_pos[s]
+    s_pos[s] = pos + 1
+    if pos < len(ids) - 1:
+        embed(m, ids[pos])
+        layers(m, pos)
+        s_fed[s].append(ids[pos])
+        return
+    p = s_par[s]
+    embed(m, s_tok[s])
+    layers(m, pos)
+    s_fed[s].append(s_tok[s])
+    tok = head(m)
+    recent = s_recent[s]
+    if p[WINDOW] > 0 and (p[REP] != 1000 or p[FREQ] != 0 or p[PRES] != 0):
+        penalize(recent, p[REP], p[FREQ], p[PRES])
+        tok = sample(m, 0, 0)       # the largest after the penalties
+    if p[TEMP] > 0:
+        x = lehmer(s_x[s])
+        r = x % 1048576 * 1048576
+        x = lehmer(x)
+        s_x[s] = x
+        tok = sample(m, p[TEMP], r + x % 1048576)
+    recent.append(tok)
+    if len(recent) > p[WINDOW]:
+        recent.pop(0)
+    s_tok[s] = tok
+    s_got[s] = pos - len(ids) + 2
+    if tok == m.eos:
+        emit(s, s_pending[s])
+        finish(s, "stop")
+        return
+    pending = s_pending[s] + piece(m, tok)
+    cut = -1
+    for t in s_stops[s]:
+        j = pending.find(t)
+        if j >= 0 and (cut < 0 or j < cut):
+            cut = j
+    if cut >= 0:
+        emit(s, pending[:cut])
+        finish(s, "stop")
+        return
+    h = held(pending, s_stops[s])
+    emit(s, pending[:len(pending) - h])
+    s_pending[s] = pending[len(pending) - h:]
+    if s_got[s] == s_n[s]:
+        emit(s, s_pending[s])
+        finish(s, "length")
+
+def finish(s: int, reason: str) -> None:
+    """the end of slot s's answer; the slot is free again"""
+    c = c_id.index(s_conn[s])
+    ids = s_ids[s]
+    got = s_got[s]
+    meta = s_meta[s]
+    usage = b'"usage":{"prompt_tokens":' + num(len(ids)) + b',"completion_tokens":' + num(got) + \
+        b',"total_tokens":' + num(len(ids) + got) + b"}"
+    fin = END + jstr(reason) + b"}]"
+    chat = s_par[s][CHAT] == 1
+    s_conn[s] = -1
+    if s_par[s][STREAM] == 0:
+        said = jstr("".join(s_outs[s]))
+        choice = b'{"index":0,"message":{"role":"assistant","content":' + said + b"}" if chat else \
+            b'{"text":' + said + b',"index":0'
+        send_json(c, 200, b"", meta + choice + fin + b"," + usage + b"}\n")
+        done(c, f"200 {len(ids)}+{got} tokens, {reason}, {c_note[c]}")
+        return
+    put(c, b"data: " + meta + (b'{"index":0,"delta":{}' if chat else b'{"text":"","index":0') + fin + b"}\n\n")
+    if s_par[s][USAGE] == 1:
+        put(c, b"data: " + meta + b"]," + usage + b"}\n\n")
+    put(c, b"data: [DONE]\n\n")
+    if c_chunk[c] == 1:
+        c_out[c] = c_out[c] + b"0\r\n\r\n"
+        c_chunk[c] = 0
+    done(c, f"200 {len(ids)}+{got} tokens, {reason} (stream), {c_note[c]}")
+
+
+# ---- connections: non-blocking sockets in one select() loop ----
+
+READ = 0                    # c_st: reading a request, or idle between requests
+BUSY = 1                    # its generation is queued or running
+CLOSE = 2                   # to be closed once its output is sent
+c_sock: list[socket.socket] = []
+c_id: list[int] = []
+c_peer: list[str] = []
+c_in: list[bytes] = []          # received, not yet taken
+c_out: list[bytes] = []         # not yet sent
+c_st: list[int] = []
+c_keep: list[int] = []          # the answer keeps the connection (HTTP/1.1 keep-alive)
+c_chunk: list[int] = []         # the answer in progress is chunked (a stream on a kept connection)
+c_cont: list[int] = []          # 100 Continue sent for the request in progress
+c_t: list[int] = []             # the clock when it last made progress
+c_n: list[int] = []             # requests answered
+c_req: list[str] = []           # "METHOD /path" of the request in progress, for the log
+c_body: list[bytes] = []        # a queued generation's body
+c_chat: list[int] = []
+c_note: list[str] = []          # its slot and how much of the cache it reused
+queue: list[int] = []           # connections (c_id) waiting for a slot, first come first served
+
+def hexnum(n: int) -> bytes:
+    out = b""
+    while True:
+        out = HEX[n % 16:n % 16 + 1] + out
+        n //= 16
+        if n == 0:
+            return out
+
+def put(c: int, data: bytes) -> None:
+    """data for connection c, framed as a chunk when its answer is chunked"""
+    if len(c_out[c]) == 0:
+        c_t[c] = tnow               # a slow reader's time runs from here
+    c_out[c] = c_out[c] + (hexnum(len(data)) + b"\r\n" + data + b"\r\n" if c_chunk[c] == 1 else data)
+
+def send_json(c: int, code: int, extra: bytes, body: bytes) -> None:
+    reason = ["OK", "Bad Request", "Not Found", "Method Not Allowed", "Length Required", "Payload Too Large",
+              "Internal Server Error"][[200, 400, 404, 405, 411, 413, 500].index(code)]
+    put(c, f"HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n".encode() +
+        (b"Connection: keep-alive\r\n" if c_keep[c] == 1 else b"Connection: close\r\n") + extra + b"\r\n" + body)
+
+def error(c: int, code: int, extra: bytes, msg: str, kind: str, what: str) -> str:
+    """an error in OpenAI's shape; the log line's end"""
+    send_json(c, code, extra, b'{"error":{"message":' + jstr(msg) + b',"type":' + jstr(kind) +
+              b',"param":null,"code":' + (jstr(what) if what else b"null") + b"}}\n")
+    return f"{code} {msg}"
+
+def done(c: int, line: str) -> None:
+    """an answer is out (or queued to go): the log line; read the next request or close"""
+    global tnow
+    tnow = clock()                  # the idle time of a kept connection starts now
+    c_t[c] = tnow
+    print(f'{c_peer[c]} "{c_req[c]}" {line}')
+    c_n[c] = c_n[c] + 1
+    c_st[c] = READ if c_keep[c] == 1 else CLOSE
+
+def close(c: int, why: str) -> None:
+    """close connection c; a request in progress is given up (logged with why)"""
+    cid = c_id[c]
+    for s in range(len(s_conn)):
+        if s_conn[s] == cid:
+            s_conn[s] = -1
+            why = f"{why} after {s_got[s]} tokens"
+    if cid in queue:
+        queue.pop(queue.index(cid))
+    if why != "":
+        print(f'{c_peer[c]} "{c_req[c]}" {why}')
+    c_sock[c].close()
+    for xs in [c_id, c_st, c_keep, c_chunk, c_cont, c_t, c_n, c_chat]:
+        xs.pop(c)
+    for ys in [c_peer, c_req, c_note]:
+        ys.pop(c)
+    for zs in [c_in, c_out, c_body]:
+        zs.pop(c)
+    c_sock.pop(c)
+
+def accept() -> None:
+    global nconn
+    try:
+        conn, peer = srv.accept()
+    except OSError:                 # gone already, or no file descriptor left
+        return
+    conn.settimeout(0)
+    nconn += 1
+    c_sock.append(conn)
+    c_id.append(nconn)
+    c_peer.append(peer[0])
+    for xs in [c_st, c_chunk, c_cont, c_n, c_chat]:
+        xs.append(0)
+    c_keep.append(1)
+    c_t.append(tnow)
+    for ys in [c_req, c_note]:
+        ys.append("- -")
+    for zs in [c_in, c_out, c_body]:
+        zs.append(b"")
+
+def receive(c: int) -> None:
+    try:
+        got = c_sock[c].recv(2048)      # small: v1 never frees the buffer
+    except BlockingIOError:
+        return
+    except OSError as e:
+        close(c, f"dropped: {type(e).__name__}")
+        return
+    if len(got) > 0:
+        c_in[c] = c_in[c] + got
+        c_t[c] = tnow
+    elif c_st[c] == BUSY:
+        close(c, "dropped: the client left")
+    elif len(c_out[c]) > 0:
+        c_st[c] = CLOSE             # it sends no more; it may still read
+    else:
+        close(c, "" if len(c_in[c]) == 0 else "dropped: the request ends early")
+
+def send_out(c: int) -> None:
+    """send what connection c takes now"""
+    while len(c_out[c]) > 0:
+        try:
+            k = c_sock[c].send(c_out[c])
+        except BlockingIOError:
+            return
+        c_out[c] = c_out[c][k:]
+        c_t[c] = tnow
+
+def take(c: int) -> tuple[int, bytes]:
+    """the request at the start of c_in[c]: its line into c_req, the bytes it
+    takes and its body; (0, b"") while it is incomplete. A broken one raises
+    (and the connection closes after the answer)."""
+    global rq_path
+    data = c_in[c]
+    end = data.find(b"\r\n\r\n")
+    c_keep[c] = 0                   # until the head is known to be good
+    if end < 0:
+        if len(data) > MAXHEAD:
+            raise Refused("413 the request headers are too large")
+        return 0, b""
+    lines = data[:end].split(b"\r\n")
+    first = lines[0].split()
+    if len(first) != 3:
+        raise BadRequest("a malformed request line")
+    rq_path = text(first[1]).split("?")[0]
+    if len(rq_path) > 1 and rq_path.endswith("/"):
+        rq_path = rq_path[:-1]
+    c_req[c] = f"{text(first[0])} {rq_path}"
+    keep = first[2] == b"HTTP/1.1"
+    size = 0
+    cont = False
+    for line in lines[1:]:
+        key = line[:line.find(b":") + 1].strip().lower()
+        val = line[line.find(b":") + 1:].strip().lower()
+        if key == b"content-length:":
+            if not val.isdigit() or len(val) > 9:
+                raise BadRequest("a bad Content-Length")
+            size = int(val.decode())
+        elif key == b"expect:":
+            cont = val == b"100-continue"
+        elif key == b"transfer-encoding:":
+            raise Refused("411 a chunked request body is not supported: send Content-Length")
+        elif key == b"connection:":
+            keep = b"keep-alive" in val if keep == False else b"close" not in val
+    if size > MAXBODY:
+        raise Refused(f"413 the request body is larger than {MAXBODY} bytes")
+    if len(data) < end + 4 + size:
+        if cont and c_cont[c] == 0:
+            c_cont[c] = 1
+            put(c, b"HTTP/1.1 100 Continue\r\n\r\n")
+        return 0, b""
+    c_keep[c] = 1 if keep else 0
+    return end + 4 + size, data[end + 4:end + 4 + size]
+
+def now() -> int:
+    """seconds since 1970: the boot time in /proc/stat plus the uptime
+    (Tryton has no clock); 0 without /proc"""
+    try:
+        st = open("/proc/stat").read()
+    except OSError:
+        return 0
+    t = st[st.find("btime ") + 6:].split("\n")[0]
+    return int(t) + clock() if "btime " in st and t.isdigit() else 0
+
+def clock() -> int:
+    """seconds since boot (/proc/uptime); 0 without /proc, and then nothing times out"""
+    try:
+        up = open("/proc/uptime").read().split(".")[0]
+    except OSError:
+        return 0
+    return int(up) if up.isdigit() else 0
+
+def model_json() -> bytes:
+    return b'{"id":' + jstr(name) + b',"object":"model","created":' + num(born) + b',"owned_by":"trinix"}'
+
+rq_path = "-"
+
+def route(c: int, body: bytes) -> str:
+    """answer a request, or queue it for a slot ("")"""
+    p = rq_path
+    want = "GET" if p == "/health" or p == "/v1/models" or p.startswith("/v1/models/") else \
+        "POST" if p == "/v1/completions" or p == "/v1/chat/completions" else ""
+    method = c_req[c].split()[0]
+    if want == "":
+        raise Refused(f"404 Unknown request URL: {method} {p}")
+    if method != want:
+        raise Refused(f"405 Method {method} is not allowed for {p}: use {want}")
+    if want == "POST":
+        chat = p == "/v1/chat/completions"
+        prepare(body, chat)             # its errors now, the work when a slot is free
+        c_body[c] = body
+        c_chat[c] = 1 if chat else 0
+        c_st[c] = BUSY
+        queue.append(c_id[c])
+        return ""
+    if p == "/health":
+        send_json(c, 200, b"", b'{"status":"ok"}\n')
+    elif p == "/v1/models":
+        send_json(c, 200, b"", b'{"object":"list","data":[' + model_json() + b"]}\n")
+    elif p == "/v1/models/" + name:
+        send_json(c, 200, b"", model_json() + b"\n")
+    else:
+        return error(c, 404, b"", f"The model '{p[11:]}' does not exist", "invalid_request_error", "model_not_found")
+    return "200"
+
+def serve(c: int) -> None:
+    """answer the requests waiting in c_in[c], up to one that needs a slot"""
+    while c_st[c] == READ and len(c_in[c]) > 0:
+        c_req[c] = "- -"
+        line = ""
+        try:
+            used, body = take(c)
+            if used == 0:
+                return
+            c_in[c] = c_in[c][used:]
+            c_cont[c] = 0
+            line = route(c, body)
+        except ContextFull as e:
+            line = error(c, 400, b"", str(e), "invalid_request_error", "context_length_exceeded")
+        except BadRequest as e:
+            line = error(c, 400, b"", str(e), "invalid_request_error", "")
+        except Refused as e:
+            code = int(str(e)[:3])
+            why = "unknown_url" if code == 404 else "method_not_allowed" if code == 405 else ""
+            allow = b"Allow: " + str(e).split()[-1].encode() + b"\r\n" if code == 405 else b""
+            line = error(c, code, allow, str(e)[4:], "invalid_request_error", why)
+        except Exception as e:
+            line = error(c, 500, b"", f"{type(e).__name__}: {e}", "server_error", "")
+        if line != "":
+            done(c, line)
+
+def wait() -> int:
+    """seconds until the first connection may time out (at least 1)"""
+    w = TIMEOUT
+    for c in range(len(c_id)):
+        w = min(w, max(1, c_t[c] + (IDLE if len(c_in[c]) == 0 and len(c_out[c]) == 0 else TIMEOUT) - tnow))
+    return w
+
+
+def nofile() -> int:
+    """the soft limit on open files (/proc/self/limits, on trinix and Linux); 0: not known"""
+    try:
+        text = open("/proc/self/limits").read()
+    except OSError:
+        return 0
+    for ln in text.split("\n"):
+        w = ln.split()
+        if ln.startswith("Max open files") and len(w) > 3 and w[3].isdigit():
+            return int(w[3])
+    return 0
+
+
+port = 8080
+reuse = True
+nslots = 3
+total = 384
+maxconn = 64
+USAGE_LINE = "usage: serve.ty [PORT] [--no-reuse] [-np SLOTS] [-c CONTEXT] [--max-conns N]"
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--no-reuse":
+        reuse = False
+    elif a in ["-np", "--parallel", "-c", "--ctx-size", "--max-conns"] and i + 1 < len(args) and args[i + 1].isdigit():
+        i += 1
+        if a == "-np" or a == "--parallel":
+            nslots = int(args[i])
+        elif a == "--max-conns":
+            maxconn = int(args[i])
+        else:
+            total = int(args[i])
+    elif a.isdigit():
+        port = int(a)
+    else:
+        sys.exit(USAGE_LINE)
+    i += 1
+if nslots < 1 or total < nslots or maxconn < 1:
+    sys.exit(USAGE_LINE)
+limit = nofile()
+if limit > 0:
+    maxconn = max(1, min(maxconn, limit - FILES))
+if not os.path.exists(MODEL):
+    print(f"serve: the model {MODEL} is not installed.", file=sys.stderr)
+    print("  ty /usr/share/nn/trilm.ty downloads it (on a terminal), or on the host:", file=sys.stderr)
+    print("  make trilm, then ./trinix.sh --disk 59049 (with the emulator stopped)", file=sys.stderr)
+    sys.exit(1)
+m = load(MODEL)
+slots(m, nslots, min(total // nslots, m.ctx))
+for i in range(nslots):
+    s_conn.append(-1)
+    for xs in [s_used, s_pos, s_tok, s_n, s_got, s_x]:
+        xs.append(0)
+    for ys in [s_fed, s_ids, s_par, s_recent]:
+        ys.append([])
+    s_pending.append("")
+    s_outs.append([])
+    s_stops.append([])
+    for zs in [s_meta, s_pre, s_post]:
+        zs.append(b"")
+name = m.name.lower()
+flush = encode(m, "a")[0]
+born = now()
+served = 0
+nconn = 0
+tnow = 0
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("", port))
+srv.listen(128)
+srv.settimeout(0)
+print(f"{name}: OpenAI API on port {port}, {nslots} slots of {m.ctx} positions "
+      "(/health, /v1/models, /v1/completions, /v1/chat/completions)")
+last = -1                   # the slot that went last
+loops = 0
+while True:
+    loops += 1
+    while len(queue) > 0 and -1 in s_conn:
+        c = c_id.index(queue.pop(0))
+        try:
+            start(c)
+        except Exception as e:      # prepare() passed once: not expected
+            done(c, error(c, 500, b"", f"{type(e).__name__}: {e}", "server_error", ""))
+    run: list[int] = []
+    for s in range(nslots):
+        if s_conn[s] >= 0 and len(c_out[c_id.index(s_conn[s])]) <= OUTMAX:
+            run.append(s)
+    rl: list[socket.socket] = []
+    wl: list[socket.socket] = []
+    idle = -1               # the kept-alive connection idle the longest
+    for c in range(len(c_id)):
+        if c_st[c] != CLOSE and len(c_in[c]) <= MAXHEAD + MAXBODY:
+            rl.append(c_sock[c])
+        if len(c_out[c]) > 0:
+            wl.append(c_sock[c])
+        if c_st[c] == READ and len(c_in[c]) == 0 and len(c_out[c]) == 0 and c_n[c] > 0 and \
+                (idle < 0 or c_t[c] < c_t[idle]):
+            idle = c
+    if len(c_id) < maxconn or idle >= 0:
+        rl.append(srv)
+    if len(run) > 0:
+        r, w, x = select.select(rl, wl, [], 0)
+    elif len(c_id) == 0:
+        r, w, x = select.select(rl, wl, [], None)
+    else:
+        r, w, x = select.select(rl, wl, [], wait())
+    if srv in r or len(c_id) > 0 and (len(run) == 0 or loops % 16 == 0):
+        tnow = clock()              # each read leaves 4K of garbage: not every token
+    fresh = -1
+    if srv in r:
+        if len(c_id) >= maxconn:
+            close(idle, "")         # make room for one that waits
+        accept()
+        fresh = nconn               # its request is likely there already
+    for cid in c_id.copy():
+        c = c_id.index(cid)
+        if c_sock[c] in r or cid == fresh:
+            receive(c)
+        if cid not in c_id:
+            continue
+        c = c_id.index(cid)
+        serve(c)
+        try:
+            send_out(c)
+        except OSError as e:
+            close(c, f"dropped: {type(e).__name__}")
+            continue
+        if c_st[c] == CLOSE and len(c_out[c]) == 0:
+            close(c, "")
+        elif tnow > 0 and len(c_out[c]) > 0 and tnow - c_t[c] > TIMEOUT:
+            close(c, "dropped: the client takes nothing")
+        elif tnow > 0 and c_st[c] == READ and tnow - c_t[c] > (IDLE if len(c_in[c]) == 0 else TIMEOUT):
+            close(c, "" if len(c_in[c]) == 0 else "dropped: timed out")
+    if len(run) > 0:
+        s = run[0]
+        for t in run:
+            if t > last:
+                s = t
+                break
+        last = s
+        cid = s_conn[s]
+        if cid >= 0:
+            try:
+                step(s)
+            except Exception as e:  # the model file unreadable, say: this request ends
+                close(c_id.index(cid), f"dropped: {type(e).__name__}: {e}")

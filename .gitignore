@@ -1,0 +1,7 @@
+out/
+*.tri
+*.img
+emulator/tests/test_tri
+os/kernel/version.h
+__pycache__/
+*.pyc

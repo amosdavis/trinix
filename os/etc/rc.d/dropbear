@@ -1,0 +1,25 @@
+# /etc/rc.d/dropbear - the ssh server (ports/dropbear/TRINIX.md); its
+# ed25519 host key is made on the first start. From the host:
+# trinix.sh -N 2222:22, then ssh -p 2222 root@127.0.0.1 (a key in
+# /root/.ssh/authorized_keys, or a password set with passwd).
+. /etc/rc.subr
+
+name=dropbear
+command=/bin/dropbear
+command_args=-F
+start_precmd=dropbear_prestart
+
+dropbear_prestart()
+{
+    if [ ! -f /bin/dropbear ]; then
+        echo "dropbear is not installed."
+        return 1
+    fi
+    if [ ! -f /etc/dropbear/ed25519_key ]; then
+        mkdir -p /etc/dropbear
+        dropbearkey -t ed25519 -f /etc/dropbear/ed25519_key > /dev/null 2>&1
+    fi
+}
+
+load_rc_config
+run_rc_command "$1"

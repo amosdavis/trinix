@@ -1,0 +1,182 @@
+#!/bin/sh
+# trinix - run trinix on the trivm emulator (macOS, Linux and other Unix
+# hosts; trinix.ps1 is the same for Windows).
+#
+#   trinix [run] [--machine trivm|riscv64] [--cpus N] [--nonet] [-N H:G]... [--disk FILE]
+#       boots trinix from its disk (4 harts and the network by default;
+#       -N 8080:80 forwards 127.0.0.1:8080 on the host to port 80 inside).
+#       Ctrl-] leaves the emulator; `shutdown` inside powers off.
+#   trinix init [--machine M] [--from FILE|URL] [--force]
+#       puts a disk image in place: a .img, a .img.gz or a .zip holding
+#       one, from a file or a URL; by default this release's image
+#       ($TRINIX_DOWNLOADS/VERSION/FILE, https://trinixos.com/get, which
+#       counts the download and sends it on to the mirror). From a URL the SHA256SUMS beside it,
+#       when there is one, must give it the same SHA-256; and when
+#       minisign is installed and release.pub is beside this script,
+#       SHA256SUMS.minisig must be its good signature.
+#   trinix where [--machine M]
+#       the emulator, the firmware and the disk this would use.
+#
+# The emulator (trivm) and the firmware (bios.trx for trivm, bios.elf
+# for riscv64; beside this script or in firmware/) come with the
+# release; $TRINIX_EMULATOR overrides the emulator. Disks live in
+# $TRINIX_HOME/<machine>/disk.img and are kept across runs; TRINIX_HOME
+# is ~/Library/Application Support/trinix on macOS,
+# ${XDG_DATA_HOME:-~/.local/share}/trinix elsewhere.
+set -e
+
+fail() { echo "trinix: $*" >&2; exit 1; }
+
+# the directory this script is in, through symlinks (Homebrew links it)
+self=$0
+while [ -L "$self" ]; do
+    l=$(readlink "$self")
+    case $l in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac
+done
+HERE=$(cd "$(dirname "$self")" && pwd)
+
+if [ -z "$TRINIX_HOME" ]; then
+    if [ "$(uname -s)" = Darwin ]; then TRINIX_HOME="$HOME/Library/Application Support/trinix"
+    else TRINIX_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/trinix"; fi
+fi
+
+cmd=run
+case $1 in run|init|where|help) cmd=$1; shift ;; esac
+machine=trivm cpus=4 net=1 disk= from= force= fwd=
+while [ $# -gt 0 ]; do
+    case $1 in
+    --machine|-m) [ $# -ge 2 ] || fail "$1 needs a value"; machine=$2; shift ;;
+    --cpus|-c) [ $# -ge 2 ] || fail "$1 needs a value"; cpus=$2; shift ;;
+    --nonet) net= ;;
+    -N|--forward) [ $# -ge 2 ] || fail "$1 needs a value"
+        for x in $(echo "$2" | tr ',' ' '); do
+            echo "$x" | grep -Eq '^[0-9]+:[0-9]+$' || fail "bad forward $x (hostport:guestport)"
+            fwd="$fwd -N $x"
+        done; shift ;;
+    --disk) [ $# -ge 2 ] || fail "$1 needs a value"; disk=$2; shift ;;
+    --from) [ $# -ge 2 ] || fail "$1 needs a value"; from=$2; shift ;;
+    --force) force=1 ;;
+    -h|--help) cmd=help ;;
+    *) fail "what is $1? (trinix help)" ;;
+    esac
+    shift
+done
+case $machine in trivm|riscv64) ;; rv64) machine=riscv64 ;; *) fail "no machine $machine (trivm or riscv64)" ;; esac
+[ -n "$disk" ] || disk="$TRINIX_HOME/$machine/disk.img"
+
+emulator() {
+    if [ -n "$TRINIX_EMULATOR" ]; then echo "$TRINIX_EMULATOR"; return; fi
+    [ -x "$HERE/trivm" ] || fail "no trivm beside $self"
+    echo "$HERE/trivm"
+}
+
+firmware() {
+    if [ $machine = riscv64 ]; then n=bios.elf; else n=bios.trx; fi
+    for d in "$HERE" "$HERE/firmware"; do
+        [ -f "$d/$n" ] && { echo "$d/$n"; return; }
+    done
+    fail "no firmware $n beside $self or in its firmware folder"
+}
+
+sha256() {
+    if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d' ' -f1
+    else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+fetch() {   # fetch URL FILE: 0, or 1 when the server has no such file
+    if command -v curl > /dev/null; then curl -fsSL -o "$2" "$1"
+    elif command -v wget > /dev/null; then wget -q -O "$2" "$1"
+    else fail "no curl or wget to fetch $1"; fi
+}
+
+# put SOURCE (a .img, .img.gz or .zip named NAME) at the disk path, whole or not at all
+install_image() {
+    src=$1 name=$2 tmp="$disk.new"
+    rm -f "$tmp"
+    case $name in
+    *.img.gz) gzip -dc "$src" > "$tmp" ;;
+    *.zip)
+        command -v unzip > /dev/null || fail "no unzip for $name"
+        n=$(unzip -Z1 "$src" | grep -c '\.img$' || true)
+        [ "$n" = 1 ] || fail "$name holds $n .img files, not one"
+        unzip -p "$src" "$(unzip -Z1 "$src" | grep '\.img$')" > "$tmp" ;;
+    *.img) cp "$src" "$tmp" ;;
+    *) fail "$name is not a .img, .img.gz or .zip" ;;
+    esac
+    mv "$tmp" "$disk"
+}
+
+do_init() {
+    if [ -f "$disk" ] && [ -z "$force" ]; then
+        fail "$disk is there already: your files are on it (--force to replace it)"
+    fi
+    if [ -z "$from" ]; then                 # an image the release brought
+        for n in "trinix-$machine.img.gz" "trinix-$machine.img"; do
+            [ -f "$HERE/images/$n" ] && { from="$HERE/images/$n"; break; }
+        done
+        if [ -z "$from" ] && [ -f "$HERE/VERSION" ]; then    # this release's image on the mirror
+            v=$(cat "$HERE/VERSION")
+            from="${TRINIX_DOWNLOADS:-https://trinixos.com/get}/$v/trinix-$v-$machine.img.gz"
+        fi
+        [ -n "$from" ] || fail "no image to start from: give --from FILE or URL (releases: https://trinixos.com)"
+    fi
+    mkdir -p "$(dirname "$disk")"
+    case $from in
+    http://*|https://*)
+        name=${from##*/} base=${from%/*}
+        tmp=$(mktemp -d "${TMPDIR:-/tmp}/trinix.XXXXXX")
+        trap 'rm -rf "$tmp"' EXIT
+        echo "trinix: fetching $from"
+        fetch "$from" "$tmp/$name" || fail "could not fetch $from"
+        if fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" 2> /dev/null; then
+            if command -v minisign > /dev/null && [ -f "$HERE/release.pub" ]; then
+                fetch "$base/SHA256SUMS.minisig" "$tmp/SHA256SUMS.minisig" ||
+                    fail "no SHA256SUMS.minisig beside $from"
+                minisign -Vqm "$tmp/SHA256SUMS" -p "$HERE/release.pub" ||
+                    fail "SHA256SUMS at $base is not signed by the release key"
+                echo "trinix: SHA256SUMS signed by the release key"
+            elif [ -f "$HERE/release.pub" ]; then
+                echo "trinix: the release's signature NOT checked (no minisign here): SHA256SUMS comes from the same server as the image" >&2
+            fi
+            want=$(awk -v n="$name" '{ f = $2; sub(/^\*/, "", f) } f == n { print tolower($1) }' "$tmp/SHA256SUMS")
+            [ -n "$want" ] || fail "SHA256SUMS at $base does not name $name"
+            got=$(sha256 "$tmp/$name")
+            [ "$got" = "$want" ] || fail "$name has SHA-256 $got, SHA256SUMS says $want"
+            echo "trinix: SHA-256 checked against SHA256SUMS"
+        elif [ -f "$HERE/release.pub" ]; then          # a release's launcher: never unchecked
+            fail "no SHA256SUMS beside $from: not installing an image that cannot be checked"
+        else
+            echo "trinix: no SHA256SUMS beside it: not checked"
+        fi
+        install_image "$tmp/$name" "$name" ;;
+    *)
+        [ -f "$from" ] || fail "no file $from"
+        install_image "$from" "${from##*/}" ;;
+    esac
+    echo "trinix: $machine disk ready: $disk"
+}
+
+do_run() {
+    max=8                              # what trinix runs on (HARTS_MAX), either machine
+    case $cpus in ''|*[!0-9]*) fail "--cpus takes a number" ;; esac
+    [ "$cpus" -ge 1 ] && [ "$cpus" -le $max ] || fail "--cpus takes 1..$max on $machine"
+    [ -f "$disk" ] || fail "no disk at $disk: trinix init --machine $machine --from FILE|URL first"
+    emu=$(emulator)
+    fw=$(firmware)
+    set --
+    [ $machine = riscv64 ] && set -- -m rv64 --no-host-calls
+    set -- "$@" -c "$cpus"
+    [ -n "$net" ] && set -- "$@" -n
+    # shellcheck disable=SC2086
+    exec "$emu" "$@" $fwd -d "$disk" "$fw"
+}
+
+case $cmd in
+run) do_run ;;
+init) do_init ;;
+where)
+    echo "emulator: $(emulator)"
+    echo "firmware: $(firmware)"
+    if [ -f "$disk" ]; then echo "disk:     $disk"; else echo "disk:     $disk (none yet: trinix init)"; fi ;;
+help) sed -n '2,/^set -e/p' "$self" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+esac

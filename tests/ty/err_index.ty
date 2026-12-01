@@ -1,0 +1,5 @@
+# an uncaught IndexError: the output so far, then exit status 1
+xs = [1, 2, 3]
+for i in range(5):
+    print("item", i, xs[i])
+print("not reached")

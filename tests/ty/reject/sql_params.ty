@@ -1,0 +1,4 @@
+# error: sqlite3 parameters are a tuple or list
+import sqlite3
+con = sqlite3.connect(":memory:")
+con.execute("SELECT ?", "x")

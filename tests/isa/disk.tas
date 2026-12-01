@@ -1,0 +1,65 @@
+; disk.tas - sector write/read round trip, size and error status.
+        .text
+        .global _start
+        .extern puts, putn, putnl
+
+_start: LDW   r1, -14(r0)           ; BLK_SIZE
+        CALL  putn
+        CALL  putnl
+        MOVI  r2, bufa              ; fill bufa[i] = i*i - 300000
+        MOVI  r3, 0
+f_lp:   MUL   r4, r3, r3
+        LI    r5, 300000
+        SUB   r4, r4, r5
+        MULI  r5, r3, 3
+        ADD   r5, r5, r2
+        STW   r4, 0(r5)
+        ADDI  r3, r3, 1
+        CMPI  r3, 729
+        B     lt, f_lp
+        MOVI  r1, 2
+        STW   r1, -11(r0)           ; sector 2
+        STW   r2, -12(r0)
+        MOVI  r1, -1
+        STW   r1, -10(r0)           ; write
+        LDW   r1, -13(r0)
+        CMPI  r1, 0
+        B     ne, fail
+        MOVI  r2, bufb
+        STW   r2, -12(r0)
+        MOVI  r1, 1
+        STW   r1, -10(r0)           ; read back
+        MOVI  r3, 0
+c_lp:   MULI  r5, r3, 3
+        MOVI  r6, bufa
+        ADD   r6, r6, r5
+        LDW   r7, 0(r6)
+        MOVI  r6, bufb
+        ADD   r6, r6, r5
+        LDW   r8, 0(r6)
+        CMP   r7, r8
+        B     ne, fail
+        ADDI  r3, r3, 1
+        CMPI  r3, 729
+        B     lt, c_lp
+        MOVI  r1, 9                 ; out of range
+        STW   r1, -11(r0)
+        MOVI  r1, 1
+        STW   r1, -10(r0)
+        LDW   r1, -13(r0)
+        CALL  putn
+        CALL  putnl
+        MOVI  r1, m_ok
+        CALL  puts
+        MOVI  r1, 0
+        HALT
+fail:   MOVI  r1, m_fail
+        CALL  puts
+        MOVI  r1, 1
+        HALT
+        .data
+m_ok:   .asciz "disk ok\n"
+m_fail: .asciz "FAIL\n"
+        .bss
+bufa:   .zero 2187
+bufb:   .zero 2187

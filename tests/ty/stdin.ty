@@ -1,0 +1,7 @@
+"""sys.stdin.read() and sys.stdin.isatty(); the input is stdin.stdin"""
+import sys
+
+print(sys.stdin.isatty())
+text = sys.stdin.read()
+print(len(text), text.split("\n"))
+print(repr(sys.stdin.read()))

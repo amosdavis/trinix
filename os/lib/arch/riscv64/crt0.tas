@@ -1,0 +1,16 @@
+; crt0.tas - riscv64 process start: argc, argv, envp are the three words
+; at sp (exec.c); main(argc, argv, envp), then exit. exec leaves sp
+; 8-aligned; the psABI wants 16 at a call.
+        .text
+        .global _start
+        .extern main, exit, environ
+_start: LD    a0, 0(sp)             ; argc
+        LD    a1, 8(sp)             ; argv
+        LD    a2, 16(sp)            ; envp
+        LA    t0, environ
+        SD    a2, 0(t0)
+        ANDI  sp, sp, -16
+        LI    s0, 0
+        CALL  main
+        CALL  exit
+.Lhang: J     .Lhang                ; not reached

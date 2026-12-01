@@ -1,0 +1,62 @@
+# The network
+
+trinix reaches the network through the emulator: a network card in the
+emulated machine, and behind it a gateway in the emulator that uses the
+host's network without root privileges (as QEMU's user-mode networking
+does). `./trinix.sh` turns it on; `--nonet` leaves the card out.
+
+## Addresses
+
+| address | what |
+|---|---|
+| 10.0.2.15 | trinix |
+| 10.0.2.2 | the gateway; it also stands for the host itself: a connection to it goes to the host's 127.0.0.1 |
+| 10.0.2.3 | DNS: queries go to the host's resolver |
+| 127.0.0.1 | trinix's own loopback |
+
+The network is set up at boot by /etc/rc.net; `ifconfig` shows the
+devices and their counters, `route` the default route, `netstat` the
+sockets.
+
+## Using it
+
+    ping example.com
+    wget https://example.com/            # HTTP and HTTPS (TLS 1.3); -O FILE saves elsewhere
+    nc example.com 80                    # a raw TCP connection; nc -l 7777 listens
+    ssh alice@example.com                # the ssh client (dropbear's dbclient)
+    scp file alice@example.com:          # copies over ssh
+
+wget checks HTTPS certificates against /etc/ssl/certs (Mozilla's
+roots); `wget -k` skips the check. A file of trytes that is not plain
+bytes (a trinix program) is sent in the byte view: `tbytes`, `nc -T`,
+and httpd and wget do it on their own (chapter 4).
+
+## Reaching trinix from the host
+
+The gateway forwards a port of the host's 127.0.0.1 into trinix:
+
+    ./trinix.sh -N 8080:80 -N 2222:22
+
+- **The web server.** `service httpd enable; service httpd start`
+  inside, then http://127.0.0.1:8080/ on the host. Pages come from
+  /var/www.
+- **ssh in.** Set a password (`passwd user`), then `service dropbear
+  enable; service dropbear start`, then on the host:
+
+      ssh -p 2222 user@127.0.0.1
+      scp -P 2222 notes.txt user@127.0.0.1:
+
+  Public keys work as usual, in ~/.ssh/authorized_keys.
+
+## Between programs on one machine
+
+Unix-domain sockets (AF_UNIX) connect programs inside trinix by a name
+in the file system; `ls -l` shows such a name with an `s`. They carry
+any tryte, as a pipe does. C programs use them as on any Unix, Tryton
+programs through `socket.AF_UNIX` (/usr/share/doc/examples/sockets.ty).
+
+## Limits
+
+IPv4 only (IPv6 is planned). No IP fragments, no ICMP errors relayed,
+TCP without window scaling, so one connection moves at most 64 KB per
+round trip. The whole stack is in docs/NET.md.

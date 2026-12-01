@@ -1,0 +1,71 @@
+Welcome to trinix
+=================
+
+What this is
+------------
+trinix is a small Unix-like OS for a computer that does not exist: a
+balanced-ternary machine. Its digits (trits) are -1, 0 and +1 instead
+of 0 and 1. A tryte is 9 trits (-9841..9841), a word is 27 trits, and
+a negative number needs no sign bit: flip every trit and it is negated.
+The machine is emulated by trivm on an ordinary computer.
+
+Why
+---
+To find out what a computer would look like if it were ternary all the
+way down, not on paper but running: an instruction set, a C compiler,
+a kernel with processes, files, threads of execution on 4 harts (CPUs),
+a network stack, ssh, and programs you can use. Everything you see was
+written for this machine or ported to it and compiled by its own
+toolchain, which can rebuild itself here.
+
+The current goal is a language model whose weights are natively
+ternary (-1, 0, +1), run by the machine's own TDOT instruction, which
+multiplies and adds 27 trit pairs at once. TriLM 99M already writes
+text here.
+
+Things to try
+-------------
+  ty /usr/share/nn/trilm.ty            a ternary language model writes text
+                                    ("Once upon a time" unless you pipe in
+                                    a prompt: echo 'Hi' | ty ...)
+  tnn /var/db/nn/digits.tnn /var/db/nn/digits-test.txt
+                                    a ternary network reads digits
+  top                               the 4 harts at work (q quits)
+  cc hello.c -o hello               C; ty prog.ty for Tryton, a Python
+                                    subset compiled to C
+  cd && ty /usr/share/doc/examples/sqlite.ty
+                                    Tryton with SQLite: a table in
+                                    ~/pkgs.db (run it twice)
+  cd && ty /usr/share/doc/examples/sockets.ty
+                                    Tryton with unix-domain sockets: a
+                                    server and its client
+  wget http://example.com/          the network (it shows the speed)
+  vi, kilo                          editors
+  cd /usr/src && make -j4 world     the system rebuilds itself
+                                    (into /usr/obj; make install puts it in place)
+  ssh user@host                     the ssh client (dbclient)
+  service dropbear enable           the ssh server on port 22, now and at
+  service dropbear start            every boot (passwd sets a password);
+                                    services are off until enabled
+                                    (sysrc, /etc/rc.conf, service -l)
+
+Where things are
+----------------
+  /usr          the base system: tree A or B of /system, the one of the
+                kernel slot that booted (sysctl kernel.basetree)
+  /usr/src      the sources of the kernel, libc, toolchain and programs
+  /usr/share/nn the programs that run the neural networks (TriLM)
+  /var/db/nn    the networks' weights and test data
+  /usr/share/doc/handbook   the trinix handbook: mdv /usr/share/doc/handbook/README.md
+  /usr/share/doc/reference  how the parts work (OS.md, NET.md, TRYTON.md...)
+  /usr/share/doc/examples  small programs to read and run
+  /var/www      what httpd serves on port 80 (service httpd enable)
+  /proc         processes, harts, memory, network
+  help          the shell's syntax and builtins; ls /bin for programs
+
+Leaving
+-------
+  shutdown      powers the machine off (Ctrl-] leaves the emulator at once)
+
+trinix is Apache 2.0, Copyright 2026 IPSupport LLC. The documents with
+all the details are in the docs/ directory of the source repository.

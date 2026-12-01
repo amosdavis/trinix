@@ -1,0 +1,113 @@
+"""os, os.path and shutil: what CPython prints (numbers that differ
+between systems, like ENOTEMPTY, are not printed)."""
+import os
+import shutil
+
+W = "_os.d"
+if os.path.exists(W):
+    shutil.rmtree(W)
+os.makedirs(os.path.join(W, "a", "b"))
+os.makedirs(os.path.join(W, "a", "b"), exist_ok=True)
+os.makedirs(W + "/x/y/", 511, True)
+try:
+    os.makedirs(os.path.join(W, "a"))
+except FileExistsError as e:
+    print(type(e).__name__, e)
+os.mkdir(os.path.join(W, "c"))
+fp = os.path.join(W, "f.txt")
+with open(fp, "w") as f:
+    f.write("12345")
+print(sorted(os.listdir(W)), os.listdir(os.path.join(W, "c")))
+st = os.stat(fp)
+print(st.st_size, st.st_mode // 4096, os.stat(W).st_mode // 4096, int(st.st_mtime) > 0, st.st_nlink)
+print(os.path.exists(fp), os.path.isfile(fp), os.path.isdir(fp), os.path.isdir(W), os.path.exists(W + "/nope"),
+      os.path.getsize(fp))
+os.rename(fp, os.path.join(W, "g.txt"))
+with open(os.path.join(W, "h.txt"), "w") as f:
+    f.write("h")
+os.replace(os.path.join(W, "h.txt"), os.path.join(W, "g.txt"))
+print(sorted(os.listdir(W)), open(os.path.join(W, "g.txt")).read())
+ln = os.path.join(W, "link")
+os.symlink("g.txt", ln)
+print(os.readlink(ln), os.path.islink(ln), os.path.isfile(ln), os.path.islink(os.path.join(W, "g.txt")),
+      os.lstat(ln).st_mode // 4096, os.stat(ln).st_mode // 4096, open(ln).read())
+os.chmod(os.path.join(W, "g.txt"), 0o640)
+print(os.stat(os.path.join(W, "g.txt")).st_mode % 512 == 0o640)
+print(shutil.copyfile(os.path.join(W, "g.txt"), os.path.join(W, "copy.txt")), open(os.path.join(W, "copy.txt")).read())
+os.remove(ln)
+os.unlink(os.path.join(W, "copy.txt"))
+os.rmdir(os.path.join(W, "c"))
+print(sorted(os.listdir(W)))
+
+# paths are strings: CPython's posixpath rules
+for p in ["a/b.c", "a/.b", ".bashrc", "a.b.c", "a/", "/", "", "a//b//", "//a", "a.", "..", "x.tar.gz", "/usr/lib/"]:
+    print(repr(p), os.path.splitext(p), os.path.split(p), repr(os.path.dirname(p)), repr(os.path.basename(p)))
+print(os.path.join("a", "b"), os.path.join("a/", "b"), os.path.join("a", "/b", "c"), os.path.join("", "b"),
+      os.path.join("a", ""), os.path.join("/pkg", "x-1.0", "bin", "sh"), os.sep)
+
+old = os.getcwd()
+os.chdir(W)
+print(sorted(os.listdir(".")), sorted(os.listdir()), os.path.isdir("a"))
+os.chdir("..")
+os.chdir(old)
+print(os.getcwd() == old, os.getpid() > 0)
+
+# the environment
+print(os.environ.get("TY_TEST_NOPE", "unset"), os.getenv("TY_TEST_NOPE", "-"), "TY_TEST_NOPE" in os.environ)
+os.environ["TY_TEST_X"] = "1"
+print(os.environ["TY_TEST_X"], "TY_TEST_X" in os.environ, os.getenv("TY_TEST_X", ""), os.environ.get("TY_TEST_X", ""))
+del os.environ["TY_TEST_X"]
+print("TY_TEST_X" in os.environ)
+try:
+    print(os.environ["TY_TEST_NOPE"])
+except KeyError as e:
+    print("KeyError", e)
+
+# errors
+def show(e: OSError) -> None:
+    print(type(e).__name__, e.strerror, e)
+
+try:
+    os.rmdir(W)
+except OSError as e:
+    print(type(e).__name__, e.strerror)
+for name in ["remove", "rmdir", "listdir", "readlink", "chdir", "stat", "mkdir"]:
+    try:
+        if name == "remove":
+            os.remove(W + "/nope")
+        elif name == "rmdir":
+            os.rmdir(W + "/nope")
+        elif name == "listdir":
+            os.listdir(W + "/nope")
+        elif name == "readlink":
+            os.readlink(W + "/g.txt")
+        elif name == "chdir":
+            os.chdir(W + "/nope")
+        elif name == "stat":
+            os.stat(W + "/nope")
+        else:
+            os.mkdir(W)
+    except OSError as e:
+        show(e)
+try:
+    os.rename(W + "/nope", W + "/other")
+except FileNotFoundError as e:
+    show(e)
+try:
+    os.symlink("g.txt", W + "/g.txt")
+except FileExistsError as e:
+    show(e)
+try:
+    shutil.copyfile(W + "/nope", W + "/x2")
+except OSError as e:
+    show(e)
+try:
+    shutil.rmtree(W + "/g.txt")
+except OSError as e:
+    show(e)
+try:
+    shutil.rmtree(W + "/nope")
+except OSError as e:
+    show(e)
+shutil.rmtree(W)
+print(os.path.exists(W))

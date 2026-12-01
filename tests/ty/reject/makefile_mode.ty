@@ -1,0 +1,4 @@
+# error: the mode must be a string literal
+import socket
+mode = "rb"
+f = socket.socket().makefile(mode)

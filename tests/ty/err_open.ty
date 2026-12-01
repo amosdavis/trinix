@@ -1,0 +1,9 @@
+# open(path).read(): universal newlines, then a missing file (exit 1)
+text = open("crlf.txt").read()
+print(repr(text), len(text))
+for ln in text.split("\n"):
+    print(len(ln), ln.upper())
+model = open("tiny.tnn", "r").read()
+print(model.split()[:7], len(model.split()))
+print(open("no-such-file.txt").read())
+print("not reached")

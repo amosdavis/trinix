@@ -1,0 +1,20 @@
+nic ok
+arp ok
+icmp gateway ok
+icmp bad ip checksum dropped ok
+icmp relay ok
+udp queued while disarmed ok
+rx disarm ok
+wfi woken by a frame ok
+dns ok
+tcp syn-ack ok
+tcp echo ok
+tcp retransmit ok
+tcp bulk ok
+tcp close ok
+tcp refused ok
+fwd syn ok
+fwd data ok
+fwd close ok
+irq 4 ok
+net: all ok

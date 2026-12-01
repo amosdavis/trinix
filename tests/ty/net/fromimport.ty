@@ -1,0 +1,36 @@
+# the modules' names imported one by one (from M import a, b)
+from socket import socket, AF_INET, SOCK_DGRAM, SOCK_STREAM, timeout
+from select import select
+from sys import argv, exit
+from urllib.request import urlopen
+from urllib.error import HTTPError
+
+
+def udp_pair() -> tuple[socket, socket]:
+    a = socket(AF_INET, SOCK_DGRAM)
+    a.bind(("127.0.0.1", 0))
+    b = socket(AF_INET, SOCK_DGRAM)
+    b.bind(("127.0.0.1", 0))
+    return a, b
+
+
+a, b = udp_pair()
+b.sendto(b"over udp", a.getsockname())
+r, w, x = select([a], [], [], 5)
+print(len(r), a.recvfrom(100)[0])
+a.settimeout(1)
+try:
+    a.recv(10)
+except timeout as e:
+    print("timeout:", e)
+a.close()
+b.close()
+s = socket(AF_INET, SOCK_STREAM)
+s.close()
+with urlopen(argv[1] + "/hello.txt") as resp:
+    print(resp.read().decode().strip())
+try:
+    urlopen(argv[1] + "/nothing/here")
+except HTTPError as e:
+    print(e.code, e)
+exit(len(argv))

@@ -1,0 +1,4 @@
+# error: a tnn Model cannot be printed
+from tnn import *
+m = load("tiny.tnn")
+print(m)

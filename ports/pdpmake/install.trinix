@@ -1,0 +1,2 @@
+# sourced by os/install.sh: pdpmake is also the system's make
+put $O/ports/pdpmake/pdpmake.$X /bin/make

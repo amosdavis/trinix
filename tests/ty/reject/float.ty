@@ -1,0 +1,2 @@
+# error: floats are not in Tryton v1
+x = 1.5

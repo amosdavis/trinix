@@ -1,0 +1,3 @@
+# trinix build of pdpmake (see TRINIX.md)
+pdpmake_PROGS = pdpmake
+pdpmake_LIBSRC = check.c input.c macro.c make.c modtime.c rules.c target.c utils.c

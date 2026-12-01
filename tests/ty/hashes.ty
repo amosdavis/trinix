@@ -1,0 +1,55 @@
+"""hashlib (SHA-256, SHA-512, SHA-1), base-27 names and the byte view."""
+import hashlib
+import os
+from tryton import b27encode, b27decode, tbytes_read, tbytes_write
+
+h = hashlib.sha256(b"abc")
+print(h.hexdigest(), h.name, h.digest_size, h.block_size)
+h2 = hashlib.sha256()
+h2.update(b"a")
+c = h2.copy()
+h2.update(b"bc")
+print(h2.hexdigest() == h.hexdigest(), c.hexdigest(), h2.digest() == h.digest(), len(h.digest()))
+print(hashlib.sha512(b"abc").hexdigest())
+print(hashlib.sha512().name, hashlib.sha512().digest_size, hashlib.sha512().block_size)
+print(hashlib.sha1(b"").hexdigest(), hashlib.sha1(b"abc").digest())
+values: list[int] = []
+for i in range(256):
+    values.append(i)
+long_input = bytes(values) * 40
+h3 = hashlib.sha256()
+for i in range(0, len(long_input), 1000):
+    h3.update(long_input[i:i + 1000])
+print(h3.hexdigest() == hashlib.sha256(long_input).hexdigest(), hashlib.sha256(long_input).hexdigest())
+d = h.digest()
+print(d.hex() == h.hexdigest(), h.hexdigest())
+
+# base 27: fixed width, round trip
+name = b27encode(d)
+print(name, len(name), b27decode(name) == d)
+for n in range(0, 9):
+    zero = bytes(n)
+    ones = b"\xff" * n
+    print(n, repr(b27encode(zero)), b27encode(ones), b27decode(b27encode(ones)) == ones)
+print(b27encode(b"\x01"), b27encode(b"\x1b"), b27encode(b"\x00\x1b"), b27decode("0Y"), b27decode("9d"), b27decode("9D"))
+names: list[str] = []
+for i in [0, 1, 200]:
+    for j in [5, 255]:
+        names.append(b27encode(bytes([i, j])))
+print(sorted(names) == names, names)
+for bad in ["a", "000", "yy", "0o", "0-"]:
+    try:
+        print(b27decode(bad))
+    except ValueError as e:
+        print("ValueError", e)
+print(b27encode(hashlib.sha256(b"pkg").digest()) + "-hello-1.0")
+
+# the byte view: UTF-8 of text, what CPython reads with "rb"
+p = "_hashes.txt"
+with open(p, "w") as f:
+    f.write("héllo €\n")
+v = tbytes_read(p)
+print(v, len(v), hashlib.sha256(v).hexdigest())
+tbytes_write(p, b"caf\xc3\xa9\n")
+print(repr(open(p).read()), tbytes_read(p))
+os.remove(p)

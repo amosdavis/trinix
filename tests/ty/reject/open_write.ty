@@ -1,0 +1,4 @@
+# error: the mode must be a string literal
+m = "w"
+f = open("out.txt", m)
+f.write("hi")

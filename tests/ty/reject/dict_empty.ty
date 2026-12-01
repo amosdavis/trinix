@@ -1,0 +1,3 @@
+# error: an empty dict needs a type
+d = {}
+print(len(d))

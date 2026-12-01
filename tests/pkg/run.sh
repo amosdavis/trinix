@@ -1,0 +1,130 @@
+#!/bin/sh
+# tests/pkg/run.sh [trivm|riscv64] - packages (docs/PKG.md) inside
+# trinix: the default packages are on a new disk (install.sh staged
+# them); pkg update fetches and checks the signed index from the mock
+# mirror.trinixos.com (a copy of out/mirror served by the host); pkg
+# installs a program and one with data, they run, and remove takes one
+# away; a changed index whose signature does not check is refused; a
+# new revision on the mirror is taken by pkg upgrade; lua, a port that is
+# only a package, runs tests/pkg/lua-check.lua as the host's build of
+# the same sources does. On trivm it first
+# runs tests/pkg/host.sh (dependencies, links, releases, the lock).
+#
+# The host acts between the guest's steps: the guest waits for a file
+# the host puts on the mirror (ready2, ready3), the host for the
+# guest's marker lines on the console.
+cd "$(dirname "$0")/../.."
+M=${1:-trivm}
+case $M in
+trivm) N=pkg; emu=""; boot=out/bios.trx ;;
+riscv64) N=rv64pkg; emu="-m rv64 --no-host-calls"; boot=out/riscv64/bios.elf ;;
+*) exit 2 ;;
+esac
+O=out/test-$N
+D=$O.img
+R=$(cat os/release)
+rm -rf $O
+mkdir -p $O
+[ -f out/mirror/releases/$R/$M/index ] || { echo "FAIL $N: no out/mirror (make mirror)"; exit 1; }
+hostfail=0
+[ $M = trivm ] && { sh tests/pkg/host.sh || hostfail=1; }   # pkg's bookkeeping, once, on the host
+cp -R out/mirror $O/mirror
+MACHINE=$M sh os/mkdisk.sh $D > $O/mkdisk.log 2>&1 || { echo "FAIL $N: mkdisk"; cat $O/mkdisk.log; exit 1; }
+out/tfs put $D tests/lib/autologin /etc/autologin
+out/tfs put $D tests/pkg/lua-check.lua /root/lua-check.lua
+python3 -I tests/lib/httpdir.py $O/mirror > $O/port &
+srv=$!
+guest=
+trap 'kill $srv $guest 2>/dev/null; wait $srv 2>/dev/null; rm -f $D $D.new' EXIT
+i=0
+while [ ! -s $O/port ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+PORT=$(cat $O/port)
+printf 'mirror http://mirror.trinixos.com:%s/\n' $PORT > $O/pkg.conf
+out/tfs put $D $O/pkg.conf /etc/pkg.conf
+U=http://mirror.trinixos.com:$PORT
+timeout 1500 python3 -I tests/lib/drive.py -t 1400 -- out/trivm $emu -n -d $D $boot > $O/console.raw 2>&1 <<EOS &
+pkg list; echo LIST""-DEFAULT
+?^LIST-DEFAULT
+screen -v
+pkg update
+pkg search
+pkg install fortune hello; echo "install status \$?"
+?^install status
+hello; hello trinix; fortune 1
+pkg info fortune
+pkg install lua && lua -e 'local t = {} for i = 1, 6 do t[i] = i * 7 end print("lua says " .. t[6], _VERSION)'; echo "lua status \$?"
+?^lua status
+lua lua-check.lua > /tmp/lc.txt 2>&1; tail -1 /tmp/lc.txt; echo "lc status \$?"
+?^lc status
+pkg remove hello; hello; echo "after remove \$?"
+?^after remove
+pkg list; echo PHASE1""-DONE
+?^PHASE1-DONE
+while ! wget -q -O /dev/null $U/ready2; do sleep 1; done; pkg update; echo "tampered status \$?"
+?^tampered status
+while ! wget -q -O /dev/null $U/ready3; do sleep 1; done; pkg update; pkg upgrade; pkg list; echo PHASE3""-DONE
+?^PHASE3-DONE
+pkg remove fortune; pkg gc; pkg list; echo ALL""-DONE
+?^ALL-DONE
+shutdown 0
+EOS
+guest=$!
+seen() { sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r//g' $O/console.raw | grep -q "^$1"; }
+wait_for() {   # wait_for MARK: the guest printed it (or ended)
+    while ! seen "$1"; do kill -0 $guest 2>/dev/null || return 1; sleep 1; done
+}
+fail=$hostfail
+# phase 2: an index that no longer matches its signature
+if wait_for PHASE1-DONE; then
+    I=$O/mirror/releases/$R/$M/index
+    cp $I $O/index.good
+    sed 's/a saying about/a SAYING about/' $O/index.good > $I
+    touch $O/mirror/ready2
+fi
+# phase 3: the good index back, then fortune's next revision
+if wait_for "tampered status"; then
+    cp $O/index.good $O/mirror/releases/$R/$M/index
+    mkdir -p $O/recipes
+    cp pkg/recipes/*.recipe $O/recipes/
+    sed 's/^revision = 1$/revision = 2/' pkg/recipes/fortune.recipe > $O/recipes/fortune.recipe
+    python3 pkg/mkmirror.py $O/mirror $O/recipes > $O/mkmirror.log 2>&1 || { echo "FAIL $N: mkmirror"; cat $O/mkmirror.log; }
+    touch $O/mirror/ready3
+fi
+wait $guest
+rc=$?
+sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r//g; s/^[^ ]*[$#] //' $O/console.raw > $O/console.log
+L=$O/console.log
+[ $rc -eq 0 ] || { echo "FAIL $N: guest exited $rc (log $L)"; fail=1; }
+check() {   # check LABEL REGEX
+    if grep -q -- "$2" $L; then echo "ok   $N: $1"; else echo "FAIL $N: $1 (no '$2' in $L)"; fail=1; fi
+}
+check "default packages on the disk" '^kilo 0.0.1-1$'
+check "screen from /pkg/bin" '^Screen version 4.09.01'
+check "update checks the signed index" "^pkg: $R/$M: [0-9]* packages (serial [0-9]*)$"
+check "search" '^  hello 1.0-1  says hello'
+check "install from the mirror" '^pkg: installed fortune 1.0-1$'
+check "a program" '^hello, world$'
+check "with an argument" '^hello, trinix$'
+check "a program and its data" '^A balanced ternary digit is -1, 0 or +1'
+check "info" '^license:   Apache-2.0$'
+check "lua, a port as a package" '^lua says 42	Lua 5.4$'
+# lua-check.lua: the same lines as Lua built from ports/lua by the host's cc
+if ${CC:-cc} -O1 -w -DLUA_USE_POSIX -o $O/hostlua $(ls ports/lua/*.c | grep -v luac.c) -lm 2> $O/hostlua.err; then
+    want=$($O/hostlua tests/pkg/lua-check.lua | tail -1)
+    check "lua-check.lua as the host's Lua ($want)" "^$want\$"
+else
+    echo "FAIL $N: the host's Lua (ports/lua) did not build: $(head -3 $O/hostlua.err)"; fail=1
+fi
+check "remove" '^pkg: removed hello 1.0-1$'
+check "removed means gone" '^after remove 127$'
+check "a tampered index is refused" "the index's signature does not check"
+check "and nothing is taken from it" '^tampered status 1$'
+n1=$(grep -o "packages (serial [0-9]*)" $L | head -1 | tr -dc 0-9)
+n2=$(grep -o "packages (serial [0-9]*)" $L | tail -1 | tr -dc 0-9)
+[ -n "$n1" ] && [ "$n2" = $((n1 + 1)) ] && echo "ok   $N: a new revision: serial $n1 -> $n2" ||
+    { echo "FAIL $N: the serial did not grow by one ($n1 -> $n2)"; fail=1; }
+check "upgrade" '^pkg: installed fortune 1.0-2$'
+check "remove and gc" '^ALL-DONE'
+[ $fail -eq 0 ] || tail -40 $L
+[ $fail -eq 0 ] && rm -rf $O
+exit $fail

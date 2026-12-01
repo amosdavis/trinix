@@ -1,0 +1,15 @@
+; halt.tas - a kernel that never comes up: it says so and stops the
+; machine, as a panic does (tests/boot: the BIOS's tries counter).
+        .text
+        .global _start
+_start: MOVI  r2, msg
+lp:     LDT   r1, 0(r2)
+        CMPI  r1, 0
+        B     eq, out
+        STW   r1, -1(r0)
+        ADDI  r2, r2, 1
+        J     lp
+out:    MOVI  r1, 42
+        HALT
+        .data
+msg:    .asciz "broken kernel: halting\n"

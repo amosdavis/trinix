@@ -1,0 +1,141 @@
+# globals, locals, for/range forms, break/continue, parallel assignment
+
+counter = 0
+label = "start"
+log: list[str] = []
+
+
+def bump(n: int) -> int:
+    global counter
+    counter += n
+    return counter
+
+
+def shadow() -> str:
+    label = "local"           # a new local; the global is unchanged
+    return label
+
+
+def note(s: str) -> None:
+    log.append(s)             # mutating a global list needs no 'global'
+
+
+def relabel(s: str) -> None:
+    global label
+    label = s
+
+
+print(bump(5), bump(-2), counter)
+print(shadow(), label)
+relabel("changed")
+print(label)
+note("a")
+note("b")
+print(log)
+
+# range: start, stop, step; negative and computed steps; evaluated once
+for i in range(3):
+    print("r1", i)
+for i in range(2, 5):
+    print("r2", i)
+for i in range(10, 0, -3):
+    print("r3", i)
+for i in range(5, 5):
+    print("never")
+for i in range(0, -6, -2):
+    print("r4", i)
+step = -1
+stop = 3
+for i in range(stop, 0, step):
+    stop = 100
+    print("r5", i)
+print("after the loop i is", i)
+for i in range(1, 20, step * -7):
+    print("r6", i)
+
+# break and continue in nested loops
+for a in range(4):
+    if a == 1:
+        continue
+    for b in range(4):
+        if b > a:
+            break
+        if (a + b) % 2:
+            continue
+        print("pair", a, b)
+    if a == 3:
+        break
+
+# while with break/continue
+n = 0
+found = -1
+while n < 100:
+    n += 1
+    if n % 7:
+        continue
+    if n % 5 == 0:
+        found = n
+        break
+print("first multiple of 35:", found)
+
+# parallel and chained assignment
+p, q = 1, 2
+p, q = q, p
+print(p, q)
+a, b = 0, 1
+for k in range(10):
+    a, b = b, a + b
+print(a, b)
+xs = [10, 20, 30]
+xs[0], xs[2] = xs[2], xs[0]
+print(xs)
+u = v = 7
+print(u, v)
+m = [0, 0]
+m[0] = m[1] = 5
+print(m)
+
+# annotated declarations
+z: int = 3
+w: str
+w = "late"
+print(z, w)
+
+
+def fizzbuzz(n: int) -> list[str]:
+    out: list[str] = []
+    for i in range(1, n + 1):
+        if i % 15 == 0:
+            out.append("FizzBuzz")
+        elif i % 3 == 0:
+            out.append("Fizz")
+        elif i % 5 == 0:
+            out.append("Buzz")
+        else:
+            out.append(str(i))
+    return out
+
+
+print(" ".join(fizzbuzz(20)))
+
+
+def gcd(a: int, b: int) -> int:
+    while b:
+        a, b = b, a % b
+    return a
+
+
+def main() -> None:
+    """a docstring is allowed"""
+    print(gcd(1071, 462), gcd(-12, 18), gcd(7, 0))
+    total = 0
+    for x in [3, 4, 5]:
+        total += x * x
+    assert total == 50, "pythagoras"
+    assert total > 0
+    print("total", total)
+    pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,4 @@
+# error: fetchone() needs the type of its result
+import sqlite3
+con = sqlite3.connect(":memory:")
+print(con.execute("SELECT 1").fetchone()[0])

@@ -1,0 +1,3 @@
+# sourced by os/install.sh: gunzip and zcat are gzip under other names
+put $O/ports/gzip/gzip.$X /bin/gunzip
+put $O/ports/gzip/gzip.$X /bin/zcat

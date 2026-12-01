@@ -1,0 +1,7 @@
+# ZeroDivisionError from // and %, exit status 1
+def safe(a: int, b: int) -> int:
+    return a // b
+
+
+print(safe(7, 2), safe(-7, 2))
+print(safe(1, 0))

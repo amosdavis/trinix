@@ -1,0 +1,13 @@
+# screen: GNU screen (ports/screen, ports/screen/TRINIX.md)
+name = screen
+version = 4.9.1
+revision = 1
+summary = terminal multiplexer: windows that keep running when you detach
+license = GPL-3.0-or-later
+homepage = https://www.gnu.org/software/screen/
+machines = trivm riscv64
+depends =
+file = bin/screen {build}/ports/screen/screen.{x}
+dir = share/screen/utf8encodings ports/screen/utf8encodings riscv64
+link = bin/screen
+link = share/screen riscv64

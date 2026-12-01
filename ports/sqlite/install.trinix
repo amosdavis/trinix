@@ -1,0 +1,3 @@
+# sourced by os/install.sh: the library that ty links for Tryton's
+# sqlite3 module (SQLite and ports/sqlite/tysql.c)
+put $O/ports/sqlite/libsqlite3.a /usr/lib/libsqlite3.a

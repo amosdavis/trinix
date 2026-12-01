@@ -1,0 +1,94 @@
+# sockets on 127.0.0.1 in one process: TCP both ways, UDP, select, a
+# timeout, a refused connection, with. Prints only what is the same on
+# every system (no port numbers, no errno values).
+import socket
+import select
+
+
+def recv_exactly(s: socket.socket, n: int) -> bytes:
+    data = b""
+    while len(data) < n:
+        chunk = s.recv(n - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 0))
+srv.listen(5)
+host, port = srv.getsockname()
+print("listening on", host, port > 0)
+r, w, x = select.select([srv], [], [], 0)
+print("pending before connect:", len(r))
+
+c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+c.connect(("127.0.0.1", port))
+r, w, x = select.select([srv], [], [], 5)
+print("pending after connect:", r == [srv], len(w), len(x))
+conn, peer = srv.accept()
+print("accepted from", peer[0], peer == c.getsockname(), conn.getpeername() == c.getsockname())
+
+c.sendall(b"hello, server\n")
+print("server got", recv_exactly(conn, 14))
+reply = b"\x00\x01\x7f\x80\xff" * 100
+print("sent", conn.send(reply[:10]))
+conn.sendall(reply[10:])
+got = recv_exactly(c, len(reply))
+print("client got", len(got), got == reply, got[:6])
+r, w, x = select.select([c], [c], [], 0)
+print("readable", len(r), "writable", len(w))
+conn.close()
+print("after close:", c.recv(10))
+c.close()
+
+# UDP
+u1 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+u1.bind(("127.0.0.1", 0))
+u2 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+u2.bind(("127.0.0.1", 0))
+print("sendto", u2.sendto(b"ping", u1.getsockname()))
+data, src = u1.recvfrom(100)
+print("udp", data, src == u2.getsockname())
+u1.sendto(data.replace(b"i", b"o"), src)
+print("udp back", u2.recvfrom(100)[0])
+
+# a timeout
+u1.settimeout(1)
+try:
+    u1.recvfrom(100)
+    print("no timeout?")
+except socket.timeout as e:
+    print("timeout:", type(e).__name__, e, isinstance(e, OSError))
+u1.settimeout(None)
+u1.close()
+u2.close()
+
+# a port nobody listens on
+free = socket.socket()
+free.bind(("127.0.0.1", 0))
+closed_port = free.getsockname()[1]
+free.close()
+try:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.connect(("127.0.0.1", closed_port))
+    print("connected?")
+except ConnectionRefusedError as e:
+    print("refused:", isinstance(e, ConnectionError), isinstance(e, OSError))
+s.close()
+
+# with closes the socket
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as t:
+    t.connect(("localhost", port))
+    a, b = srv.accept()
+    t.sendall(b"in with")
+    print("with:", recv_exactly(a, 7))
+    a.close()
+try:
+    t.sendall(b"after with")
+except OSError as e:
+    print("closed:", type(e).__name__)
+srv.close()
+print(socket.gethostbyname("localhost"), socket.gethostbyname("127.0.0.1"))

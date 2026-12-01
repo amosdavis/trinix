@@ -1,0 +1,18 @@
+# an uncaught exception of the program's own class: the output so far,
+# the finally blocks on the way out, then exit status 1
+class Fatal(Exception):
+    pass
+
+
+def work(n: int) -> None:
+    try:
+        print("working", n)
+        if n == 2:
+            raise Fatal("stop at " + str(n))
+    finally:
+        print("cleanup", n)
+
+
+for i in range(5):
+    work(i)
+print("not reached")

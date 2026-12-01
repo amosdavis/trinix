@@ -1,0 +1,241 @@
+# exceptions: try/except/else/finally, raise, classes, the runtime's errors
+class AppError(Exception):
+    pass
+
+
+class NetError(AppError):
+    """a subclass of a subclass"""
+
+
+def check(n: int) -> int:
+    if n < 0:
+        raise ValueError(f"negative: {n}")
+    if n == 0:
+        raise NetError("zero")
+    return n * 2
+
+
+def deep(n: int) -> int:
+    return check(n) + 1
+
+
+for n in [3, -1, 0]:
+    try:
+        print("got", deep(n))
+    except ValueError as e:
+        print("ValueError:", e, repr(e), type(e).__name__)
+    except AppError as e:
+        print("AppError caught", type(e).__name__, str(e), isinstance(e, NetError), isinstance(e, ValueError))
+    else:
+        print("no error")
+    finally:
+        print("finally", n)
+
+# the runtime's errors are exceptions too
+xs = [1, 2, 3]
+tries = 0
+for i in range(5):
+    try:
+        tries += 1
+        print(xs[i], 10 // (2 - i), int("12x" if i == 4 else "7"))
+    except IndexError as e:
+        print("IndexError", e)
+    except ZeroDivisionError as e:
+        print("ZeroDivisionError", e)
+    except (TypeError, ValueError) as e:
+        print("TypeError or ValueError:", e)
+print("tries", tries)
+try:
+    print([xs[9], 1 // 0])
+except Exception as e:
+    print("first operand first:", type(e).__name__)
+try:
+    print("abc"[5])
+except LookupError as e:
+    print(repr(e))
+try:
+    xs.pop(7)
+except IndexError as e:
+    print(e)
+try:
+    print(ord("ab"))
+except TypeError as e:
+    print(e)
+try:
+    print(xs.index(42))
+except ValueError as e:
+    print(e)
+try:
+    assert len(xs) == 4, "xs has " + str(len(xs))
+except AssertionError as e:
+    print("assert:", e)
+try:
+    assert False
+except AssertionError as e:
+    print("bare assert:", repr(e), "[" + str(e) + "]")
+try:
+    open("/no/such/file").read()
+except OSError as e:
+    print(type(e).__name__, e, repr(e), e.errno)
+
+
+# locals and parameters changed in a try keep their values after a raise
+# from a callee (the function's variables live in memory, not registers)
+def tally(xs: list[int], k: int) -> int:
+    n = 0
+    total = 100
+    for x in xs:
+        try:
+            n += 1
+            k = k * 2
+            total = total - x
+            check(x)
+            total += 1000
+        except ValueError as e:
+            print("  except: n", n, "k", k, "total", total, e)
+        except AppError:
+            print("  AppError: n", n, "k", k, "total", total)
+            continue
+        finally:
+            n += 10
+            print("  finally: n", n)
+        print("  end of body: n", n, "total", total)
+    print("  after the loop: n", n, "k", k, "total", total)
+    return total
+
+
+print("tally", tally([5, -3, 0, 7], 1))
+
+
+# finally runs on return, break and continue, in order
+def f(n: int) -> str:
+    try:
+        try:
+            if n == 1:
+                return "returned"
+            if n == 2:
+                raise RuntimeError("inner")
+        finally:
+            print("  inner finally", n)
+        print("  after inner", n)
+    except RuntimeError as e:
+        print("  caught", e)
+        return "from except"
+    finally:
+        print("  outer finally", n)
+    return "end"
+
+
+for n in range(3):
+    print(f(n))
+
+for i in range(5):
+    try:
+        if i == 1:
+            continue
+        if i == 3:
+            break
+        print("body", i)
+    finally:
+        print("finally", i)
+print("loop done")
+
+k = 0
+while True:
+    k += 1
+    try:
+        try:
+            if k == 2:
+                continue
+            if k == 4:
+                break
+        finally:
+            print("w-inner", k)
+    finally:
+        print("w-outer", k)
+print("while done", k)
+
+
+# raise in else, in finally; return in finally swallows
+def g(n: int) -> int:
+    try:
+        if n == 0:
+            raise KeyError("k")
+    except KeyError:
+        print("  except KeyError")
+    else:
+        print("  else, then raise")
+        raise ValueError("from else")
+    finally:
+        print("  finally of g")
+    return n
+
+
+for n in [0, 1]:
+    try:
+        print(g(n))
+    except ValueError as e:
+        print("outside:", e)
+
+
+def h() -> int:
+    try:
+        raise ValueError("lost")
+    finally:
+        return 42
+
+
+print("h", h())
+try:
+    try:
+        raise ValueError("first")
+    finally:
+        print("finally raises")
+        raise TypeError("second")
+except Exception as e:
+    print(type(e).__name__, e)
+
+
+# bare raise passes the exception on
+def reraise() -> None:
+    try:
+        check(0)
+    except NetError:
+        print("  logging, then raise")
+        raise
+
+
+try:
+    reraise()
+except AppError as e:
+    print("re-raised", type(e).__name__, e)
+try:
+    raise NetError
+except Exception as e:
+    print(repr(e), "[" + str(e) + "]")
+try:
+    raise SystemExit(3)
+except Exception:
+    print("not here")
+except BaseException as e:
+    print("SystemExit", e)
+try:
+    raise OSError(2, "No such file or directory")
+except FileNotFoundError as e:
+    print("errno class:", type(e).__name__, e)
+errs: list[Exception] = [ValueError("a"), TypeError(5), RuntimeError()]
+print(errs, len(errs))
+saved = errs[0]
+try:
+    raise saved
+except ValueError as e:
+    print(e == saved, e != errs[1])
+try:
+    try:
+        print(int("nope"))
+    except:
+        print("bare except")
+        raise
+except ValueError as e:
+    print("outer", e)
+print("done")

@@ -1,0 +1,16 @@
+# trinix's own TLS 1.3 client (TRINIX.md) on the crypto port: libtls.a
+# (this library, Tryton's ssl and hashlib glue and the crypto port's objects in one
+# archive, installed as /usr/lib/libtls.a for ty), tlsget and wget
+tls_PROGS = tlsget wget
+tls_LIBSRC = record.c gcm.c handshake.c x509.c verify.c chain.c tytls.c tyhash.c
+$(OSO)/ports/tls/%.tas: TRC += $(CRYPTO_INC)
+$(patsubst %.c,$(OSO)/ports/tls/%.tas,$(tls_LIBSRC) tlsget.c wget.c): ports/tls/tls.h ports/tls/tlsint.h \
+    $(wildcard ports/crypto/libtomcrypt/src/headers/*.h) ports/tls/Makefile.trinix
+TLS_LIBOBJ = $(patsubst %.c,$(OSO)/ports/tls/%.o,$(tls_LIBSRC)) $(patsubst %.c,$(OSO)/ports/crypto/%.o,$(crypto_LIBSRC))
+$(OSO)/ports/tls/libtls.a: $(TLS_LIBOBJ) $(OUT)/tld
+	$(TLD) -A $@ $(TLS_LIBOBJ)
+# explicit link (the pattern rule links this port's libport.a only)
+$(OSO)/ports/tls/tlsget.$(X): $(OSO)/ports/tls/tlsget.o $(OSO)/ports/tls/libtls.a $(OSO)/lib/crt0.o $(OSO)/lib/libc.a $(OUT)/tld
+	$(TLD) $(PROG_LDFLAGS) -o $@ $(OSO)/lib/crt0.o $< $(OSO)/ports/tls/libtls.a $(OSO)/lib/libc.a
+$(OSO)/ports/tls/wget.$(X): $(OSO)/ports/tls/wget.o $(OSO)/ports/tls/libtls.a $(OSO)/lib/crt0.o $(OSO)/lib/libc.a $(OUT)/tld
+	$(TLD) $(PROG_LDFLAGS) -o $@ $(OSO)/lib/crt0.o $< $(OSO)/ports/tls/libtls.a $(OSO)/lib/libc.a

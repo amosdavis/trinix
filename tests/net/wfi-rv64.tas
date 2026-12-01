@@ -1,0 +1,10 @@
+; wfi-rv64.tas - WFI for tests/net/guest.c on riscv64 (M mode, MIE off):
+; the device IRQ (SEI) is enabled in mie only for the WFI, so it wakes
+; once an IRQ is pending, without taking it.
+        .text
+        .global wfi
+wfi:    LI    t0, 512           ; mie.SEIE
+        CSRS  mie, t0
+        WFI
+        CSRC  mie, t0
+        RET

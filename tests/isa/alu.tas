@@ -1,0 +1,118 @@
+; alu.tas - ALU, immediates, branches, memory, calls (S mode).
+        .text
+        .global _start
+        .extern puts, putn, putnl
+        .equ BIG, 3812798742493
+
+; print r1 as a number then newline, keeping the call chain simple
+        .data
+sp0:    .word 0
+        .text
+show:   PUSH  lr
+        CALL  putn
+        CALL  putnl
+        POP   lr
+        RET
+
+_start: MOVI  sp, 99999
+        MOVI  r5, 7
+        MOVI  r6, -3
+        ADD   r1, r5, r6        ; 4
+        CALL  show
+        SUB   r1, r6, r5        ; -10
+        CALL  show
+        MUL   r1, r5, r6        ; -21
+        CALL  show
+        DIV   r1, r5, r6        ; -2 (truncate toward 0)
+        CALL  show
+        MOD   r1, r5, r6        ; 1
+        CALL  show
+        MOVI  r7, -7
+        MODI  r1, r7, 3         ; -1
+        CALL  show
+        DIVI  r1, r7, 2         ; -3
+        CALL  show
+        SHLI  r1, r5, 2         ; 63
+        CALL  show
+        MOVI  r7, 13
+        SHLI  r1, r7, -1        ; 13 = +++ -> ++ = 4 (rounds)
+        CALL  show
+        MOVI  r8, -2
+        SHL   r1, r7, r8        ; 13 >> 2 trits = 1
+        CALL  show
+        LI    r1, BIG           ; max word via LUI+ADDI
+        CALL  show
+        LI    r1, -1000000000
+        CALL  show
+        LI    r1, BIG
+        ADDI  r1, r1, 1         ; wraps to min
+        CALL  show
+        ; tritwise: 5 = +--, -5 = -++ ; min(5,-5) = ---(-13)? check: min per trit
+        MOVI  r5, 5
+        MOVI  r6, -5
+        TMIN  r1, r5, r6        ; -13
+        CALL  show
+        TMAX  r1, r5, r6        ; 13
+        CALL  show
+        TMUL  r1, r5, r6        ; -13 (all trits nonzero, opposite)
+        CALL  show
+        ; fields: TEXT trits 1..2 of 13 (+++) -> ++ = 4 ; imm = pos + 27*len = 1+54
+        TEXT  r1, r7, 55
+        CALL  show
+        MOVI  r1, 0
+        MOVI  r9, -1
+        TINS  r1, r9, 28        ; field pos 1 len 1 <- -1 => -3
+        CALL  show
+        ; branches: count conditions taken for cmp(3,5)
+        MOVI  r10, 0
+        MOVI  r5, 3
+        CMPI  r5, 5
+        B     lt, b1
+        J     fail
+b1:     B     le, b2
+        J     fail
+b2:     B     ne, b3
+        J     fail
+b3:     B     ge, fail
+        B     gt, fail
+        B     eq, fail
+        CMPI  r5, 3
+        B     eq, b4
+        J     fail
+b4:     B     ne, fail
+        MOVI  r1, 111
+        CALL  show
+        ; memory: tryte store keeps low 9 trits, loads sign-correct
+        MOVI  r11, buf
+        MOVI  r1, -9841
+        STT   r1, 0(r11)
+        LDT   r1, 0(r11)
+        CALL  show
+        MOVI  r1, 9842          ; wraps to -9841
+        STT   r1, 1(r11)
+        LDT   r1, 1(r11)
+        CALL  show
+        LI    r1, -123456789012
+        STW   r1, 3(r11)
+        LDW   r1, 3(r11)
+        CALL  show
+        ; JALR call through register
+        MOVI  r12, fn
+        JALR  lr, r12, 0
+        CALL  show              ; fn returns 42
+        MOVI  r1, ok
+        CALL  puts
+        MOVI  r1, 0
+        HALT
+fn:     MOVI  r1, 42
+        RET
+fail:   MOVI  r1, bad
+        CALL  puts
+        MOVI  r1, 1
+        HALT
+
+        .data
+ok:     .asciz "alu ok\n"
+bad:    .asciz "FAIL\n"
+        .bss
+buf:    .zero 30

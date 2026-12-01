@@ -1,0 +1,4 @@
+# error: sqlite3 gives a bool column back as an int
+import sqlite3
+con = sqlite3.connect(":memory:")
+row: tuple[bool] = con.execute("SELECT 1").fetchone()

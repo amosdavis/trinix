@@ -1,0 +1,16 @@
+# text beyond ASCII: one code point per tryte, as Python counts them
+s = "héllo wörld"
+r = "Съешь же ещё этих мягких французских булок"
+print(s, len(s), s[1], s[-4], s[::-1], s.find("ö"), "ö" in s)
+print(r, len(r), r.split()[2], len(r.split()), r[0:5])
+print(ord("é"), ord("Ж"), chr(1046), chr(233) + chr(0x3b1), "ж\xe9")
+print(repr("ж"), repr(["é", "a"]), f"{s}|{len(r)}")
+print("ё" < "ж", "é" > "e", sorted(["я", "а", "б", "é"]))
+count = 0
+for c in r:
+    if c == "ш" or c == "щ":
+        count += 1
+print("ш/щ:", count)
+print("-".join(["α", "β", "γ"]), "αβγ" * 2, "абв".replace("б", "Б"))
+# Python's white space beyond ' \t\n\r\v\f'
+print("a\xa0b\x1cc d e".split(), "[" + " x\x85".strip() + "]", "\xa0".isspace())

@@ -1,0 +1,3 @@
+# /etc/rc.shutdown - run by init (as root, with sh) when the machine
+# halts or reboots, before every process gets SIGTERM. Stop services
+# that need a clean exit here.

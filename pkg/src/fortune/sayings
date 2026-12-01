@@ -1,0 +1,11 @@
+A balanced ternary digit is -1, 0 or +1: negating a number flips each one.
+%
+There are 10 kinds of people: those who count in balanced ternary,
+those who count in binary, and those who wonder about the third.
+%
+Base 3 is the integer base closest to e, the most economical radix.
+%
+The Setun, built at Moscow State University in 1958, was a ternary
+computer, and a working one.
+%
+Rounding in balanced ternary is truncation.

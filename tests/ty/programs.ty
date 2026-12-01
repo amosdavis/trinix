@@ -1,0 +1,144 @@
+# small real programs
+
+
+def sieve(n: int) -> list[int]:
+    is_p = [True] * (n + 1)
+    is_p[0] = False
+    is_p[1] = False
+    i = 2
+    while i * i <= n:
+        if is_p[i]:
+            for j in range(i * i, n + 1, i):
+                is_p[j] = False
+        i += 1
+    primes: list[int] = []
+    for k in range(n + 1):
+        if is_p[k]:
+            primes.append(k)
+    return primes
+
+
+def queens(n: int, row: int, cols: list[int]) -> int:
+    if row == n:
+        return 1
+    count = 0
+    for c in range(n):
+        ok = True
+        for r in range(row):
+            if cols[r] == c or abs(cols[r] - c) == row - r:
+                ok = False
+                break
+        if ok:
+            cols.append(c)
+            count += queens(n, row + 1, cols)
+            cols.pop()
+    return count
+
+
+def bsearch(xs: list[int], x: int) -> int:
+    lo, hi = 0, len(xs) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if xs[mid] == x:
+            return mid
+        if xs[mid] < x:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return -1
+
+
+def caesar(s: str, k: int) -> str:
+    out = ""
+    for c in s:
+        if c.isalpha():
+            base = ord("a") if c == c.lower() else ord("A")
+            out += chr((ord(c) - base + k) % 26 + base)
+        else:
+            out += c
+    return out
+
+
+def word_counts(text: str) -> list[str]:
+    words: list[str] = []
+    counts: list[int] = []
+    for w in text.lower().split():
+        w = w.strip()
+        if w in words:
+            counts[words.index(w)] += 1
+        else:
+            words.append(w)
+            counts.append(1)
+    out: list[str] = []
+    for i in range(len(words)):
+        out.append(f"{words[i]}={counts[i]}")
+    return sorted(out)
+
+
+def matmul(a: list[list[int]], b: list[list[int]]) -> list[list[int]]:
+    n = len(a)
+    m = len(b[0])
+    c: list[list[int]] = []
+    for i in range(n):
+        row = [0] * m
+        for j in range(m):
+            s = 0
+            for k in range(len(b)):
+                s += a[i][k] * b[k][j]
+            row[j] = s
+        c.append(row)
+    return c
+
+
+def factors(n: int) -> list[int]:
+    fs: list[int] = []
+    d = 2
+    while d * d <= n:
+        while n % d == 0:
+            fs.append(d)
+            n //= d
+        d += 1
+    if n > 1:
+        fs.append(n)
+    return fs
+
+
+def balanced(n: int) -> str:
+    """n in balanced ternary, digits + 0 -"""
+    if n == 0:
+        return "0"
+    s = ""
+    while n != 0:
+        r = n % 3
+        if r == 2:
+            r = -1
+        s = ("+" if r == 1 else "-" if r == -1 else "0") + s
+        n = (n - r) // 3
+    return s
+
+
+def hanoi(n: int, a: str, b: str, c: str, moves: list[str]) -> None:
+    if n == 0:
+        return
+    hanoi(n - 1, a, c, b, moves)
+    moves.append(a + c)
+    hanoi(n - 1, b, a, c, moves)
+
+
+ps = sieve(100)
+print(len(ps), ps)
+print([queens(4, 0, []), queens(5, 0, []), queens(6, 0, [])])
+for x in [2, 97, 50, 1, 101]:
+    print(x, bsearch(ps, x))
+msg = "Hello, Trinix! Balanced ternary."
+enc = caesar(msg, 3)
+print(enc, caesar(enc, -3) == msg)
+print(word_counts("the cat and the hat and THE bat"))
+print(matmul([[1, 2], [3, 4]], [[5, 6], [7, 8]]), matmul([[1, -1, 2]], [[3], [0], [-2]]))
+for n in [360, 97, 1001, 2 ** 20, 3812798742493]:
+    print(n, factors(n))
+for n in [0, 1, -1, 5, -5, 42, 3 ** 10, -1000000]:
+    print(n, balanced(n))
+mv: list[str] = []
+hanoi(5, "a", "b", "c", mv)
+print(len(mv), mv[:7])

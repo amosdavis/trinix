@@ -1,0 +1,149 @@
+/* net.h - the network core, as drivers and address families see it
+ * (docs/NET.md "The kernel side").
+ *
+ * The core knows nothing about any protocol. Drivers register network
+ * devices and hand received frames to net_rx; families (inet4.ko, one
+ * day inet6.ko) register the ethertypes they take and the socket
+ * operations for their sockets. Frames and socket data are bytes,
+ * 0..255, as u8 (one a tryte on trivm); socket addresses stay char.
+ */
+#ifndef NET_H
+#define NET_H
+
+#define NNETDEV   4
+#define NPROTO    8
+#define NFAMILY   4
+#define ETH_HLEN  14
+#define ETH_MAXFRAME 1514
+
+typedef unsigned char u8;      /* a byte on the wire */
+
+/* socket families and types (the values Linux uses) */
+#define AF_UNIX   1
+#define AF_INET   2
+#define AF_INET6  10
+#define SOCK_STREAM 1
+#define SOCK_DGRAM  2
+#define SOCK_RAW    3
+#define SOCK_NONBLOCK 2048
+#define MSG_PEEK  2
+#define SOL_SOCKET_ 1
+#define SO_PEERCRED_ 17
+#define SUN_PATH  108                                  /* sockaddr_un's sun_path */
+#define SOCKADDR_MAX (WORD + SUN_PATH + 8)             /* the longest address the core copies */
+
+/* errors of the network (the values Linux uses) */
+#define ENOTSOCK 88
+#define EDESTADDRREQ 89
+#define EMSGSIZE 90
+#define EPROTOTYPE 91
+#define ENOPROTOOPT 92
+#define EPROTONOSUPPORT 93
+#define EOPNOTSUPP 95
+#define EAFNOSUPPORT 97
+#define EADDRINUSE 98
+#define EADDRNOTAVAIL 99
+#define ENETDOWN 100
+#define ENETUNREACH 101
+#define ECONNABORTED 103
+#define ECONNRESET 104
+#define ENOBUFS 105
+#define EISCONN 106
+#define ENOTCONN 107
+#define ETIMEDOUT 110
+#define ECONNREFUSED 111
+#define EHOSTUNREACH 113
+#define EALREADY 114
+#define EINPROGRESS 115
+#define ENODEV 19
+
+/* ioctls on any socket that the core answers itself (device level);
+ * the rest go to the socket's family */
+#define SIOCGIFNAME   0x8910     /* struct ifreq: index -> name */
+#define SIOCGIFFLAGS  0x8913
+#define SIOCSIFFLAGS  0x8914
+#define SIOCGIFMTU    0x8921
+#define SIOCGIFHWADDR 0x8927
+#define SIOCGIFINDEX  0x8933     /* name -> index */
+#define SIOCGIFSTATS  0x89F0     /* trinix: the counters, 6 words */
+#define FIONBIO       0x5421
+#define FIONREAD      0x541B
+#define IFF_UP        1
+#define IFF_LOOPBACK  8
+#define IFF_RUNNING   64
+
+/* struct ifreq as the user passes it: a name, then a union of words */
+struct ifreq { char name[16]; long v[8]; };
+
+struct netdev {
+    char name[8];
+    u8 mac[6];
+    int mtu, up, index, flags;
+    long (*xmit)(struct netdev *d, u8 *frame, long len);
+    long rx_packets, rx_bytes, tx_packets, tx_bytes, rx_dropped, tx_errors;
+};
+
+struct socket;
+struct sockops {
+    int trytes;                                        /* data is trytes (AF_UNIX), not bytes mod 256 */
+    int (*create)(struct socket *s);                   /* type/proto are set */
+    int (*bind)(struct socket *s, char *addr, long alen);
+    int (*connect)(struct socket *s, char *addr, long alen);
+    int (*listen)(struct socket *s, int backlog);
+    int (*accept)(struct socket *s, struct socket *ns);
+    long (*send)(struct socket *s, u8 *buf, long n, char *addr, long alen);
+    long (*recv)(struct socket *s, u8 *buf, long n, char *addr, long *alen, long flags);
+    long (*poll)(struct socket *s);                    /* POLLIN/POLLOUT/POLLHUP/POLLERR */
+    int (*shutdown)(struct socket *s, int how);
+    void (*close)(struct socket *s);
+    int (*getname)(struct socket *s, char *addr, long *alen, int peer);
+    long (*ioctl)(struct socket *s, long req, long va);
+    int (*setopt)(struct socket *s, long level, long name, long val);
+    int (*getopt)(struct socket *s, long level, long name, long *v, long *n);   /* v: n words */
+    int (*pair)(struct socket *a, struct socket *b);   /* socketpair() */
+    void (*tick)(void);                                /* every TICK_MS on hart 0 */
+    void (*flush)(void);                               /* after each socket call: deliver what is queued */
+};
+
+/* the core's half of a socket; pcb is the family's half */
+struct socket {
+    int used, family, type, proto, nonblock, connecting;
+    int rdshut, wrshut;
+    struct sockops *ops;
+    void *pcb;
+    long rcvtimeo, sndtimeo;                           /* ms, 0 = for ever */
+};
+
+/* drivers */
+int netdev_register(struct netdev *d);                 /* the ifindex, 1.. */
+void netdev_unregister(struct netdev *d);
+struct netdev *netdev_get(int ifindex);
+void net_rx(struct netdev *d, u8 *frame, long len);
+
+/* families */
+int net_register_proto(long ethertype, void (*rx)(int ifindex, u8 *frame, long len));
+void net_unregister_proto(long ethertype);
+int net_register_family(int family, struct sockops *ops);
+int net_unregister_family(int family);                 /* -EBUSY while sockets are open */
+long net_xmit(int ifindex, u8 *frame, long len);     /* a whole frame */
+long net_send_eth(int ifindex, u8 *dst, long ethertype, u8 *payload, long len);
+void sock_wakeup(struct socket *s);
+struct socket *sock_new(int family, int type, int proto);   /* for accept queues */
+extern long somaxconn;                                 /* net.core.somaxconn (the core applies it) */
+extern long tcp_max_conns, tcp_conns;                  /* net.inet4.tcp.max_conns, .conns */
+#define TCP_MAX_CONNS_CAP 2187                         /* max_conns at most: inet4's directory of tcbs */
+void sock_free(struct socket *s);
+
+/* usock.c: AF_UNIX, in the kernel image */
+void unix_init(void);
+extern long unix_bufsize;                              /* net.unix.bufsize */
+
+/* byte fields in frames: big endian, as on the wire */
+long get16(u8 *p);
+long get32(u8 *p);
+void put16(u8 *p, long v);
+void put32(u8 *p, long v);
+long net_csum(u8 *p, long n, long sum);             /* the Internet checksum, unfolded */
+long net_csum_fold(long sum);
+
+#endif

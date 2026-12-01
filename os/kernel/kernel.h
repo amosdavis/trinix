@@ -1,0 +1,589 @@
+/* kernel.h - trinix kernel: shared types, constants and prototypes.
+ * Contracts: docs/ISA.md (hardware), docs/OS.md (system interface). */
+#ifndef KERNEL_H
+#define KERNEL_H
+
+#include <stdarg.h>
+
+/* ---- the machine: devices, exceptions, memory, harts ----
+ * Chosen by the compiler's machine macro (docs/ARCH.md, "Arch headers
+ * are chosen by the compiler's predefine"); quoted includes resolve
+ * from this file, so no -I is needed. */
+#if defined(__trivm__)
+#include "arch/trivm/machine.h"
+#elif defined(__trinix_archcheck__)
+#include "arch/null/machine.h"      /* tests/arch/clang.sh: no machine */
+#elif defined(__riscv)
+#include "arch/riscv64/machine.h"   /* trivm's RV64 core (clang defines __riscv too: archcheck first) */
+#else
+#error "trinix: unknown machine"
+#endif
+
+#define TICK_MS     10
+
+/* ---- limits ---- */
+#define NPROC   64                  /* threads count: each is a slot */
+#define NOFILE0 32                  /* descriptors inside struct tgroup; more in frames (fd.c) */
+#define NOFILE_SOFT 256             /* RLIMIT_NOFILE defaults */
+#define NOFILE_HARD 4096
+#define NR_OPEN_CAP 65536           /* fs.nr_open at most */
+#define MAXFILES_CAP 65536          /* kernel.maxfiles at most */
+#define RLIM_INF 3812798742493L     /* RLIM_INFINITY: the largest word */
+#define NBUF    48
+#define PIPESZ  2187                /* a pipe's buffer: one frame */
+#define MAXARG  256                 /* exec: arguments (ARGBUF trytes of strings in all) */
+#define MAXPATH 256
+
+/* ---- errno ---- */
+#define EPERM 1
+#define EACCES 13
+#define ENOENT 2
+#define ESRCH 3
+#define EIO 5
+#define E2BIG 7
+#define ENOEXEC 8
+#define EBADF 9
+#define ECHILD 10
+#define ENOMEM 12
+#define EFAULT 14
+#define EEXIST 17
+#define EXDEV 18
+#define ENOTDIR 20
+#define ENOTTY 25
+#define ENXIO 6
+#define EISDIR 21
+#define EINVAL 22
+#define ENFILE 23
+#define EMFILE 24
+#define ENOSPC 28
+#define EFBIG 27
+#define ESPIPE 29
+#define EPIPE 32
+#define ENAMETOOLONG 36
+#define ENOSYS 38
+#define ENOTEMPTY 39
+#define ELOOP 40
+#define EROFS 30
+#define EBUSY 16
+#define EAGAIN 11
+#define EINTR 4
+#define EDEADLK 35
+#define ENOLCK 37
+
+/* ---- disk / file system (docs/OS.md "Disk layout") ----
+ * TFS in the machine's units: a block is BWORDS words, an inode
+ * DINODE_WORDS words, a directory entry an inode number and DIRSIZ
+ * characters. On trivm (WORD 3) that is 2187, 81 and 27 trytes, the
+ * layout tools/tfscore.h (the host tfs and fsck) reads. */
+#ifndef BWORDS                      /* the binary TFS: machine.h's */
+#define BWORDS     729              /* words per block */
+#endif
+#define BSIZE      (BWORDS * WORD)  /* units (trytes) per block */
+#define BOOT_MAGIC 4782969L         /* block 0's word 0 (<sys/boot.h>: BB_MAGIC) */
+#define BOOT_SUPER 6                /* its word with the superblock's block (BB_SUPER) */
+#ifndef FS_MAGIC
+#define FS_MAGIC   1594324L         /* the second inode layout (block trees) */
+#endif
+#define SB_STATE   8                /* superblock word: 1 = clean */
+#define NDIRECT    16
+#define NINDIRECT  BWORDS           /* block numbers in an indirect block */
+#define NLEVELS    3                /* single, double and triple indirect blocks */
+#define DINODE_WORDS 27             /* struct dinode */
+#define IPB        (BWORDS / DINODE_WORDS)  /* inodes per block */
+#define DIRSIZ     24
+#define DIRENT     (WORD + DIRSIZ)  /* a directory entry: inode number, name */
+#define ROOTINO    1
+#define PROC_INO   1594323L         /* virtual /proc inodes start here */
+
+#define T_DIR  1
+#define T_FILE 2
+#define T_DEV  3
+#define T_SYMLINK 5
+#define T_SOCK 6                    /* a unix-domain socket's name (usock.c): no data */
+#define DEV_CONSOLE 1
+#define DEV_NULL    2
+#define DEV_ZERO    3
+#define DEV_RANDOM  4
+#define DEV_DISK    5
+#define DEV_PTM     6               /* pty masters /dev/ptyN (pty.c) */
+#define DEV_PTS     7               /* pty slaves /dev/pts/N */
+#define DEV_TTY     8               /* /dev/tty: the process's controlling terminal */
+#define NPTY        8
+#define POLL_CHAN   (-4)
+#define POLLIN   1
+#define POLLOUT  4
+#define POLLERR  8
+#define POLLHUP  16
+#define POLLNVAL 32
+
+struct superblock {
+    long magic, nblocks, ninodes, inodestart, ninodeblocks, bmapstart, nbmap, datastart;
+};
+
+struct buf {
+    long blockno;
+    int valid, ref;
+    long lru;
+    struct buf *hnext;           /* bio.c: the next buffer in its hash chain */
+    long data[BWORDS];
+};
+
+/* on-disk inode = DINODE_WORDS words: the attributes, then the block
+ * pointers: NDIRECT direct ones, then a single, a double and a triple
+ * indirect block (NINDIRECT pointers each) */
+struct dinode {
+    long type, nlink, size;
+    long mode, uid, gid, mtime;
+    long rdev;                          /* a device: major * 81 + minor */
+    long addrs[NDIRECT + NLEVELS];
+};
+
+struct inode {
+    long inum;
+    int ref, valid;
+    long type, nlink, size;
+    long mode, uid, gid, mtime;
+    long major, minor;
+    long addrs[NDIRECT + NLEVELS];
+};
+
+#define FD_NONE  0
+#define FD_INODE 1
+#define FD_PIPE  2
+#define FD_SOCKET 3
+
+struct pipe {
+    char *data;                  /* a frame of its own */
+    long nread, nwrite;
+    int readopen, writeopen, used;
+};
+
+struct file {
+    int type, ref, readable, writable, append;
+    int nonblock;                /* O_NONBLOCK: -EAGAIN instead of sleeping */
+    int tty, ptm, devopen;       /* a terminal: ttys[] index; a pty master; dev_open done */
+    struct inode *ip;
+    struct pipe *pipe;
+    struct socket *sock;         /* FD_SOCKET: net.c */
+    long off;
+};
+
+/* ---- signals ---- */
+#define NSIG     32
+#define SIG_DFL_K 0
+#define SIG_IGN_K 1
+#define SIGHUP 1
+#define SIGINT 2
+#define SIGQUIT 3
+#define SIGILL 4
+#define SIGABRT 6
+#define SIGFPE 8
+#define SIGKILL 9
+#define SIGUSR1 10
+#define SIGSEGV 11
+#define SIGUSR2 12
+#define SIGPIPE 13
+#define SIGALRM 14
+#define SIGTERM 15
+#define SIGCHLD 17
+#define SIGCONT 18
+#define SIGSTOP 19
+#define SIGWINCH 28
+
+/* ---- processes ---- */
+#define P_UNUSED   0
+#define P_RUNNABLE 1
+#define P_RUNNING  2
+#define P_SLEEPING 3
+#define P_ZOMBIE   4
+
+/* What the threads of a process share (docs/OS.md "Threads"): the
+ * address space, the open files and the working directory, the signal
+ * handlers. A process has one; its threads point to it. */
+struct tgroup {
+    int used, nthreads;          /* threads that have not left yet */
+    int exiting, exitcode;       /* exit() or a fatal signal ended it: the status */
+    long pt;                     /* physical address of the page table */
+    long heap_lo, brk;           /* heap: [heap_lo, brk) */
+    long stack_lo;               /* lowest mapped stack address */
+    struct file **ofile;         /* nofile slots: ofile0, or frames when it grew (fd.c) */
+    char *cloexec;               /* FD_CLOEXEC, beside ofile */
+    long nofile, nofile_frames;
+    long nofile_cur, nofile_max; /* RLIMIT_NOFILE: soft, hard */
+    struct file *ofile0[NOFILE0];
+    char cloexec0[NOFILE0];
+    struct inode *cwd;
+    char cwdpath[MAXPATH];
+    long sighand[NSIG];          /* 0 default, 1 ignore, else handler */
+    long sigtramp;
+};
+
+/* A slot is a thread. pid is the process id, the same for all threads
+ * of a process; tid is the thread's own id (= pid for the leader, the
+ * thread that started the process). */
+struct proc {
+    int state, pid, ppid, pgid, killed, exitcode;
+    int tid;
+    struct tgroup *tg;           /* 0 for a zombie whose process has ended */
+    int tkill;                   /* this thread must leave (exit or exec of a sibling) */
+    int fwoken;                  /* woken by FUTEX_WAKE */
+    long ctid;                   /* user word cleared and woken when the thread ends */
+    int uid, gid, ruid, rgid, umask;
+    int suid, sgid;              /* saved set-user and set-group ids */
+    int sid, ctty;               /* session; controlling terminal: ttys[] index, -1 none */
+    int nocore;                  /* setrlimit(RLIMIT_CORE, 0): no core dumps */
+    long tf[TF_WORDS];           /* the trap frame (machine.h TF_*) */
+    long chan, wake;             /* sleep channel, wake time (ms) */
+    int restart, timedout;       /* TRAP re-executed / woken by deadline */
+    int lkwait;                  /* F_SETLKW: the pid whose lock it waits for (flock.c) */
+    long cputicks;               /* timer ticks spent running */
+    struct inode *atbase;        /* set by atbase(fd): base of the next relative lookup */
+    char sigpend[NSIG];
+    long alarm_at;
+    char cmdline[128];
+    char exe[MAXPATH];           /* the program file (for core dumps) */
+    char name[16];
+};
+
+/* ---- globals ---- */
+extern struct proc *proc;            /* NPROC slots, from frames at boot (proc_init) */
+extern struct proc *cur;
+extern long curtf;
+extern long ticks;
+
+/* system statistics for /proc (proc.c, trap.c, main.c) */
+struct kstats {
+    long user, sys, idle;              /* timer ticks by where they landed */
+    long irq_timer, irq_con, syscalls, faults, ctxt, forks;
+    long load[3];                      /* 1, 5, 15 min load average x 1000 */
+    long boot_epoch, bogo_x100, lpj, mips_x100;
+};
+extern struct kstats kst;
+extern int irq_from_user;
+long proc_lastpid(void);
+char *core_dump(long sig, long cause, long val);
+int sig_core(long sig);
+struct inode *kcreate_file(char *path, long mode, int *err);
+struct inode *kcreate_node(char *path, long type, long mode, int *err);
+extern int core_dumps, printk_console;
+extern char core_pattern[MAXPATH], khostname[65];
+void klog_putc(int c);
+void klog_clear(void);
+long klog_len(void);
+int klog_at(long i);
+void klog_user(char *s, long n);
+long fs_free_blocks(void);
+long fs_free_inodes(void);
+extern int root_ro, fs_was_clean;      /* fs.c: mount state */
+void fs_setstate(int clean);
+int fs_ro_inode(struct inode *ip);
+extern char kbootargs[128];
+/* bootinfo.c: what the firmware handed over (<sys/boot.h>) */
+void bootinfo_init(void);
+void bootinfo_log(void);
+void bootinfo_args(char *dst, long n);
+long bootinfo_memsz(void);
+long bootinfo_nharts(void);
+void bootinfo_resv(long *base, long *size);
+char *bootinfo_slot(void);
+long bootinfo_slotnum(void);            /* 0 A, 1 B, -1 none (loaded directly) */
+long fs_tree(void);                     /* the base tree under /usr: 0 A, 1 B, -1 none */
+long bootinfo_ok(void);
+void bootinfo_confirm(void);
+long bootinfo_text(char *buf, long max);
+extern long poweroff_code;
+int files_writing(void);
+long sys_mount(long path, long flags);
+long proc_write(struct inode *ip, int user, long src, long off, long n);
+extern int need_resched, blocked, restarted;
+
+/* ---- module.c ---- */
+long sys_modalloc(long n);
+long sys_modload(long va);
+long sys_modunload(long va);
+int module_info(int i, char *name, long *size, long *base);
+int irq_register(int n, void (*fn)(void));
+int irq_dispatch(int n);
+
+/* ---- smp.c ---- */
+struct cpu {
+    struct proc *cur;                   /* its process (or its idle context) */
+    long curtf;
+    int need_resched, idle, online;
+    int unlock_ok;                      /* this hart may let the lock go to zero/copy pages */
+    long user, sys, idle_ticks;         /* timer ticks by where they landed */
+    long busy, user_m;                  /* busy ticks; their user part in thousandths (/proc/stat) */
+    long last_tk, last_uk;              /* this hart's instruction counts at its last tick */
+};
+/* smp.c: zeroing and copying pages without the big lock (see there) */
+struct unlocked { int on, h, blocked, restarted, irq_from_user, namei_err; };
+void unlocked_begin(struct unlocked *u);
+void unlocked_end(struct unlocked *u);
+void kzero_unlocked(char *dst, long n);
+void kcopy_unlocked(char *dst, char *src, long n);
+extern long bkl_owner;
+void bkl_not_held(char *where);
+#define BKL_HELD(where) do { if (ncpu > 1 && bkl_owner != arch_hartid() + 1) bkl_not_held(where); } while (0)
+/* a call site with no kernel scratch buffers in use may let page work
+ * run unlocked; not while other threads share the address space (they
+ * may change the page table meanwhile) */
+#define UNLOCK_OK(x) do { int u_ = cur->tg->nthreads < 2; if (u_) cpus[this_cpu].unlock_ok++; x; \
+                          if (u_) cpus[this_cpu].unlock_ok--; } while (0)
+#define UNLOCKING() (cpus[this_cpu].unlock_ok > 0)
+extern struct cpu cpus[NCPU];
+extern int this_cpu, ncpu;
+void bkl_lock(void);
+void bkl_unlock(void);
+void smp_enter(void);
+long smp_exit(void);
+void smp_idle(void);
+void smp_init(void);
+void smp_start(void);
+void ap_main(void);
+void tlb_shootdown(struct tgroup *g);
+void ipi_thread(struct proc *p);
+struct proc *idle_proc(void);
+extern long nframes, first_frame;
+extern struct superblock sb;
+
+/* address spaces: arch/<machine>/pmap.c. pt is the machine's handle
+ * (struct tgroup's pt; on trivm the table's address); pages are user
+ * page numbers below USTACK_TOP / PAGE. Generic code walks the mapped
+ * pages with uvm_next (mem.c), which asks pmap_next */
+#define PROT_NONE 0
+#define PROT_R    1                     /* read-only */
+#define PROT_RW   2
+long pmap_create(void);
+void pmap_destroy(long pt);
+long pmap_lookup(long pt, long pg, int *prot);
+void pmap_enter(long pt, long pg, long f, int prot);
+void pmap_remove(long pt, long pg);
+long pmap_next(long pt, long pg, long end);     /* the first mapped page in [pg, end), else end */
+
+/* executables: arch/<machine>/binfmt.c */
+int binfmt_load(struct proc *p, struct inode *ip, long *entry);
+
+/* the trap frame and the system call ABI: arch/<machine>/mtrap.c */
+int arch_irq_from_user(void);
+void arch_fork_frame(struct proc *child, struct proc *parent);
+void arch_exec_frame(struct proc *p, long pc, long sp);
+void arch_thread_frame(struct proc *p, long pc, long sp);
+int arch_sig_push(struct proc *p, int sig, long h);
+int arch_sig_pop(struct proc *p);
+void arch_core_regs(struct proc *p, long *pc, long *st, long *regs);
+
+/* the machine's texts in /proc: arch/<machine>/mdev.c; it writes them
+ * with procfs.c's procfs_put, procfs_putn and procfs_key ("key   : ") */
+void arch_cpuinfo(int part);            /* hart 0: 0 before the generic lines, 1 after */
+void arch_meminfo(void);                /* the last line: the unit */
+void procfs_put(char *s);
+void procfs_putn(long v);
+void procfs_key(char *k);
+
+/* entry.tas */
+void trap_return(void);
+
+/* main.c; kprintf takes %d %x (int), %ld %lx (long), %s, %c, a width
+ * and a 0 flag. clang checks the arguments (tests/arch/clang.sh) */
+#ifdef __TRC__
+void kprintf(char *fmt, ...);
+#else
+void kprintf(char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#endif
+void panic(char *msg);
+void kputc(int c);
+long kstrlen(char *s);
+int kstrcmp(char *a, char *b);
+void kmemcpy(void *dst, void *src, long n);
+void kmemset(void *dst, int v, long n);
+void safestrcpy(char *dst, char *src, long n);
+long clock_ms(void);
+long epoch(void);
+
+/* mem.c */
+void mem_init(long kernel_end);
+void vm_check_on(void);
+long frame_alloc(void);
+void frame_ref(long f);
+void frame_unref(long f);
+long frames_free(void);
+char *frames_alloc(int n);
+long frame_alloc_raw(void);
+extern int vm_check;
+int uvm_map_zero(struct proc *p, long va_lo, long va_hi);
+void uvm_unmap(struct proc *p, long va_lo, long va_hi);
+void uvm_free(struct proc *p);
+long uvm_next(struct proc *p, long pg);
+long uvm_pages(struct proc *p);
+int uvm_copy(struct proc *dst, struct proc *src);
+long va2pa(struct proc *p, long va, int write);            /* physical: P2V gives the kernel's pointer */
+int copyout(struct proc *p, long va, char *src, long n);
+int copyin(struct proc *p, char *dst, long va, long n);
+int copyinstr(struct proc *p, char *dst, long va, long max);
+int fetchword(struct proc *p, long va, long *v);
+int stack_fault(struct proc *p, long va);
+
+/* proc.c */
+void proc_init(void);
+struct proc *proc_alloc(void);
+struct tgroup *tg_alloc(void);
+struct proc *find_pid(int pid);
+void thread_leave(void);
+void schedule(void);
+void sleep_on(long chan);
+void wakeup(long chan);
+void do_exit(int code);
+int do_fork(void);
+int do_wait(long status_va, int nohang);
+int do_kill(int pid, int sig);
+void kill_pgrp(int pgid, int sig);
+void timer_tick(void);
+void handle_irqs(void);
+void user_init(void);
+
+/* thread.c: threads and futexes */
+long sys_thread(long num, long a1, long a2, long a3);
+void thread_kill(struct proc *p);
+void group_kill(void);
+int threads_alone(void);
+void group_sync(struct proc *p);
+void futex_wake_va(long va, long n);
+
+/* signal.c */
+void send_sig(struct proc *p, int sig);
+int deliver_signals(void);
+int sig_pending(struct proc *p);
+long sys_sigaction(long sig, long handler, long tramp);
+long sys_sigreturn(void);
+void sig_exec_reset(struct proc *p);
+
+/* trap.c */
+void trap(void);
+void syscall(long num);
+
+/* exec.c */
+int do_exec(char *path, long argv_va, long envp_va);
+
+/* bio.c */
+struct buf *bread(long blockno);
+void bwrite(struct buf *b);
+void brelse(struct buf *b);
+long getword(char *p);
+void putword(char *p, long v);
+
+/* fs.c */
+void fs_init(void);
+struct inode *iget(long inum);
+struct inode *idup(struct inode *ip);
+void iput(struct inode *ip);
+void iupdate(struct inode *ip);
+struct inode *ialloc(long type);
+long readi(struct inode *ip, int user, long dst, long off, long n);
+long writei(struct inode *ip, int user, long src, long off, long n);
+struct inode *namei(char *path);
+struct inode *namei_nofollow(char *path);
+struct inode *nameiparent(char *path, char *name);
+struct inode *dirlookup(struct inode *dp, char *name, long *poff);
+int dirlink(struct inode *dp, char *name, long inum);
+int dir_isempty(struct inode *dp);
+void itrunc(struct inode *ip);
+int itrunc_to(struct inode *ip, long len);
+int permitted(struct inode *ip, int want);
+long __and(long a, long b);
+extern int namei_err;
+
+/* procfs.c */
+extern long proc_root_ino;
+int is_proc_dir(struct inode *ip);
+void proc_fill(struct inode *ip);
+struct inode *proc_lookup(struct inode *dp, char *name);
+long proc_read(struct inode *ip, int user, long dst, long off, long n);
+void procfs_init(void);
+
+/* file.c */
+struct file *file_alloc(void);
+struct file *file_dup(struct file *f);
+void file_close(struct file *f);
+long flock_fcntl(struct file *f, long cmd, long arg);   /* flock.c: record locks */
+void flock_close(struct file *f, int pid);
+void flock_exit(int pid);
+extern long maxlocks, nlocks;
+long file_read(struct file *f, long va, long n);
+long file_write(struct file *f, long va, long n);
+int pipe_alloc(struct file **rf, struct file **wf);
+/* net.c: the network core (net.h has the rest, for modules) */
+long sys_socketcall(long call, long va);
+long sock_read(struct file *f, long va, long n);
+long sock_write(struct file *f, long va, long n);
+void sock_close(struct file *f);
+long sock_ioctl(struct file *f, long req, long va);
+void net_tick(void);
+void net_init(void);
+
+/* tty.c: the line discipline, the console (ttys[0]) and sessions;
+ * pty.c: ttys[1..NPTY], the pseudo-terminals */
+#define TTY_LINE 2186
+#define TTY_Q    2187
+#define TTY_OUT  2187
+struct ktermios { long iflag, oflag, cflag, lflag; long cc[20]; };
+struct tty {
+    struct ktermios tio;
+    int isig, icanon, echo, icrnl, opost, onlcr;
+    char line[TTY_LINE];
+    long llen;
+    char q[TTY_Q];                       /* input for readers */
+    long qhead, qtail;
+    int eofs;                            /* pending ^D */
+    int hup;                             /* no more input: console end of input, pty master gone */
+    int fg, sid;                         /* foreground process group, session (0: none) */
+    long ws[4];                          /* rows, cols, xpixel, ypixel (pty) */
+    int used, slaves, slave_seen;        /* pty: master open, slave files open, one was */
+    char out[TTY_OUT];                   /* pty: output for the master */
+    long ohead, otail;
+    int inb[4], ninb;                    /* master writes: a UTF-8 sequence cut short */
+    int outb[4], noutb;                  /* master reads: bytes of a character left */
+};
+extern struct tty ttys[NPTY + 1];
+void tty_init(void);
+void tty_intr(void);
+void tty_setup(struct tty *t);
+void tty_input(struct tty *t, int c);
+long tty_room(struct tty *t);
+long tty_read(struct tty *t, struct file *f, long va, long n);
+long tty_write(struct tty *t, struct file *f, long va, long n);
+long tty_poll(struct tty *t);
+long tty_ioctl(struct tty *t, struct file *f, long req, long va);
+void tty_signal(int pgid, int sig);
+void tty_cons_resize(void);
+void tty_hangup(struct tty *t);
+void tty_exit(struct proc *p);
+long sys_tcsetpgrp(long pgid, long fd);
+long tty_open_ctty(struct tty *t, long flags);
+long pty_open(struct file *f, long flags);
+void pty_close(struct file *f);
+long pty_read(struct file *f, long va, long n);
+long pty_write(struct file *f, long va, long n);
+long pty_poll(struct file *f);
+long pty_ioctl(struct file *f, long req, long va);
+/* sysproc.c */
+long sys_proc2(long num, long a1, long a2, long a3);
+
+/* random.c */
+void random_init(void);
+long random_read(long va, long n);
+long krandom(void);
+
+/* dev.c */
+long dev_open(struct file *f, long flags);
+void dev_close(struct file *f);
+struct tty *file_tty(struct file *f);
+long dev_read(struct file *f, long va, long n);
+long dev_write(struct file *f, long va, long n);
+long sys_poll(long va, long n, long timeout);
+long sock_poll(struct file *f, long events);
+
+/* sysfile.c */
+long sys_file(long num, long a1, long a2, long a3);
+
+#include "klimits.h"
+#endif

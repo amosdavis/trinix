@@ -1,0 +1,9 @@
+# error: has the name of an imported function
+from tnn import *
+
+
+def f(argmax: int) -> int:
+    return argmax + 1
+
+
+print(f(1))

@@ -1,0 +1,350 @@
+# Tryton's library: files, os, subprocess, hashlib, json, sqlite3
+
+Part of the Tryton contract (docs/TRYTON.md), split out by topic: the
+modules a program like pkg (docs/PKG.md) needs. As everywhere in
+Tryton, a program prints what CPython prints; what cannot be held to
+that is a compile-time error or stops the program. The tests are
+tests/ty/files.ty, osfs.ty, procs.ty, hashes.ty, jsons.ty and sqlites.ty (run by tests/ty/run.sh against the
+host's python3).
+
+## Files: open()
+
+```python
+with open("notes.txt", "w") as f:
+    f.write("one\ntwo\n")
+    print("three", 3, file=f)
+with open("notes.txt") as f:
+    for line in f:
+        print(repr(line))
+```
+
+```
+'one\n'
+'two\n'
+'three 3\n'
+```
+
+- `open(file, mode="r", encoding=None)`: the mode is a string literal
+  (the result's type depends on it): `"r"`, `"w"`, `"a"` (text, also
+  with `t`) give a `typing.TextIO`, `"rb"`, `"wb"`, `"ab"` a
+  `typing.BinaryIO`. `+` and `x` are not in v1. `encoding` may be
+  `"utf-8"` only (and not with `b`), by keyword: the third positional is
+  `buffering`, which is not in v1.
+- Methods: `read()`, `read(n)` (n characters or bytes), `readline()`,
+  `readlines()`, `for line in f`, `write(x)` (returns the length),
+  `flush()`, `close()` (again is harmless), and `with`; `print(...,
+  file=f)` for a text file, `sys.stdout` and `sys.stderr` too
+  (`sys.stdout.write(s)`, `sys.stderr.write(s)`, `flush()`).
+- Text files read with universal newlines (`"\r\n"` and `"\r"` become
+  `"\n"`) and write `"\n"` as it is, as CPython does on Unix.
+- Errors are CPython's: FileNotFoundError, IsADirectoryError (also for
+  reading a directory), PermissionError, NotADirectoryError with
+  `[Errno N] text: 'path'`; `e.errno`, `e.strerror`, `e.filename`.
+  Reading a file opened for writing raises UnsupportedOperation (`not
+  readable`; `read` for bytes), using a closed file ValueError (`I/O
+  operation on closed file.`; `read of closed file` for bytes).
+- A file that is dropped without `close()` is closed (and flushed) when
+  the collector frees it, and every open file is flushed at exit. CPython
+  closes it at once, when its last reference goes: close files (or use
+  `with`) before reading them again.
+- `open(path).read()` alone reads the file at once and closes it.
+
+### Trytes on disk: text files and byte files
+
+A trinix file holds trytes, not bytes (docs/OS.md). Two kinds of files
+live side by side, and the mode says which one a program means:
+
+- **Text** (`"r"`, `"w"`, `"a"`): one code point per tryte, as every
+  trinix tool writes text (`tfs put` turns the host's UTF-8 into
+  that). A str is the same thing, so text round-trips exactly. Reading a
+  file with a NUL or a negative tryte (a program) as text stops the
+  program: a str cannot hold those.
+- **Bytes** (`"rb"`, `"wb"`, `"ab"`): one byte (0..255) per tryte, as
+  gzip, tar, sockets and `tfs putb` have them. All 256 byte values
+  round-trip; a .tgz fetched with urlopen and written `"wb"` is what
+  gzip reads.
+- **"rb" of a text or program file.** For ASCII text both views agree
+  and so do Tryton and CPython. A text file with characters 128..255
+  reads as one byte each (Latin-1), where CPython would give their UTF-8
+  (two bytes): this is the one place where the two differ, and it
+  cannot be seen from the file. A tryte outside 0..255 (text beyond
+  Latin-1, a program) stops the program with a ValueError that names
+  the way out:
+- **The byte view**, `tryton.tbytes_read(path)` and
+  `tryton.tbytes_write(path, data)`: the file as `<tbytes.h>` maps it,
+  UTF-8 for each code point and four bytes for a negative tryte, as
+  gzip and `tbytes` see it. For text it is exactly what CPython reads
+  with `"rb"` from the same text on the host, and any tryte file,
+  programs too, comes back exactly from it. This is the canonical byte
+  form for hashing files (docs/PKG.md); under CPython the two
+  functions read and write the file's bytes (tests/ty/tryton.py).
+- `os.stat(p).st_size` counts trytes: the size in bytes for a byte
+  file, the length in characters for a text file.
+
+## sys
+
+`sys.argv`, `sys.exit()`, `sys.exit(n)`, `sys.exit("message")` (they
+raise SystemExit; finally blocks run), `sys.stdin.read()` (the rest of
+standard input; `\r` kept, as CPython's sys.stdin does),
+`sys.stdin.isatty()`, and `sys.stdout`, `sys.stderr` as text files.
+The builtin `input(prompt="")` prints the prompt on stdout and reads one
+line of stdin without its newline; at the end of the input it raises
+EOFError, as CPython does.
+
+## os and os.path
+
+```python
+import os
+
+os.makedirs("a/b", exist_ok=True)
+for name in sorted(os.listdir("a")):
+    p = os.path.join("a", name)
+    print(name, os.path.isdir(p), os.stat(p).st_mode // 4096)
+```
+
+- `os.listdir(path=".")` (in the directory's order: sort it, as the
+  order differs between systems), `mkdir(path, mode=0o777)`,
+  `makedirs(name, mode=0o777, exist_ok=False)` (CPython's algorithm),
+  `remove`, `unlink`, `rmdir`, `rename`, `replace`, `symlink(src, dst)`,
+  `readlink`, `chmod(path, mode)`, `getcwd()`, `chdir`, `getpid()`,
+  `urandom(n)`, `sep`.
+- `os.stat(path)`, `os.lstat(path)` give an `os.stat_result` with
+  `st_mode`, `st_size`, `st_uid`, `st_gid`, `st_nlink`, `st_ino`.
+  `st_mtime` is a float in CPython: write `int(st.st_mtime)` (whole
+  seconds, as CPython's int() of it). A stat_result cannot be printed.
+- `os.environ`: `os.environ[k]` (KeyError), `os.environ.get(k,
+  default)`, `k in os.environ`, iteration, `keys()`/`values()`/
+  `items()`, `copy()` (a plain dict), `os.environ[k] = v` and `del
+  os.environ[k]`, which change the environment that subprocess passes
+  on, as in CPython. `os.getenv(k, default)`. The forms that can give
+  None (`get(k)`, `getenv(k)`) are compile-time errors, and printing
+  os.environ is one (CPython shows `environ({...})`).
+- `os.path`: `exists`, `isdir`, `isfile`, `islink`, `getsize`, `join`
+  (1 to 8 parts), `basename`, `dirname`, `split`, `splitext`, with
+  posixpath's rules (`os.path.split("a//b//")` is `('a//b', '')`).
+  `import os` also gives os.path, as in CPython.
+- Errors raise the OSError subclass for the errno with CPython's text:
+  `[Errno 2] No such file or directory: 'x'`, and `'a' -> 'b'` for the
+  two paths of rename and symlink. The numbers are trinix's, which are
+  Linux's: some differ from macOS's (ENOTEMPTY is 39, there 66), so a
+  test prints `type(e).__name__` and `e.strerror` for those.
+
+## shutil
+
+`shutil.rmtree(path)` (an OSError for a symbolic link, as CPython 3.12+)
+and `shutil.copyfile(src, dst)` (the trytes as they are; returns dst),
+`shutil.disk_usage(path)`: `(total, used, free)` of the file system that
+holds path, in trytes (CPython counts bytes), as a tuple to unpack or
+index (no `.free` in Tryton v1).
+
+## subprocess
+
+```python
+import subprocess
+
+r = subprocess.run(["sh", "-c", "echo out; echo err >&2; exit 3"], capture_output=True, text=True)
+print(r.returncode, repr(r.stdout), repr(r.stderr))
+```
+
+```
+3 'out\n' 'err\n'
+```
+
+- `subprocess.run(args, *, capture_output=False, text=False,
+  check=False, cwd=None, input=None, stdout=None, stderr=None)` (args
+  positionally, the rest by keyword: CPython gives further positionals
+  to Popen) returns a
+  `subprocess.CompletedProcess` with `returncode` (negative: the
+  signal), `args`, `stdout`, `stderr`, and `check_returncode()`. args is
+  a list[str]; the program is found on PATH (execvp); no shell.
+- `capture_output`, `text`, `stdout=` and `stderr=` decide the type of
+  `r.stdout` and `r.stderr` (str, bytes, or None when not captured), so
+  they must be literals: `True`/`False`, `subprocess.PIPE`,
+  `subprocess.DEVNULL`, and `subprocess.STDOUT` for stderr. Reading a
+  stream that is not captured (None in CPython) is a compile-time
+  error. `check` may be any bool.
+- `input` is a str with `text=True`, else bytes. Input and output are
+  moved together (poll), so a child that writes a lot while reading does
+  not block.
+- Pipes carry trytes, as files do: with `text=True` one code point per
+  tryte, with universal newlines (`"\r\n"` becomes `"\n"`, as CPython's
+  text mode does); without it one byte per tryte, and a tryte outside
+  0..255 stops the program (use `text=True`). A child that prints text
+  with characters 128..255 gives one byte each without `text=True`
+  (`b'\xe9'` for é, where CPython has its UTF-8), as `"rb"` does.
+- `check=True` and `check_returncode()` raise
+  `subprocess.CalledProcessError` (a `SubprocessError`) with CPython's
+  text (`Command ['sh', '-c', 'exit 2'] returned non-zero exit status
+  2.`, `... died with <Signals.SIGKILL: 9>.`) and `e.returncode`. A
+  program that is not found, or a cwd that is not there, raises
+  FileNotFoundError in the parent (`[Errno 2] No such file or
+  directory: 'name'`): the child reports the error of chdir or exec
+  through a close-on-exec pipe.
+- A child that is not captured writes straight to the inherited stdout,
+  while the program's own print() output may still sit in its buffer:
+  as in CPython, the order of the two in a file or pipe is not the
+  order of the calls (flush with `sys.stdout.flush()` first).
+- Not in v1: `shell=True`, `env=`, `timeout=`, `Popen`.
+
+## hashlib
+
+`hashlib.sha256(data=b"")`, `hashlib.sha512`, `hashlib.sha1`, with
+`update(b)`, `digest()`, `hexdigest()`, `copy()`, `name`,
+`digest_size`, `block_size`; the digests are CPython's (tests/ty/
+hashes.ty). They come from the crypto port's libtomcrypt, which keeps
+SHA's 32- and 64-bit words as trits (ports/crypto/TRINIX.md); it is in
+/usr/lib/libtls.a, which ty links into a program that imports hashlib.
+A hash cannot be printed (CPython shows its address), and its type has
+no name for annotations in v1, so it cannot be a parameter.
+
+## The tryton module: base 27 and the byte view
+
+Our own module, `from tryton import ...` or `import tryton`: the
+ternary builtins (also builtins without the import), and
+
+| function | result |
+|---|---|
+| `b27encode(b: bytes) -> str` | b as one big-endian number written in base 27, at a fixed width: the fewest digits that hold any value of len(b) bytes (54 for 32 bytes, so a SHA-256 is 54 symbols instead of 64 hex digits) |
+| `b27decode(s: str) -> bytes` | the inverse; ValueError for a length b27encode does not give, a symbol outside the alphabet, or a value too big for the length; upper case is taken as lower case |
+| `tbytes_read(path) -> bytes` | the file's byte view (above) |
+| `tbytes_write(path, data)` | the file from its byte view |
+
+tests/ty/tryton.py is the same module for CPython, so pkg.ty runs
+unchanged on the host.
+
+**The alphabet** (a proposal for the store's names) is
+`0123456789bcdfghjkmnprtvwxy`: the ten digits, then seventeen lower-case
+consonants. Why these 27:
+
+- one base-27 symbol is three trits (a tryte is three symbols);
+- letters and digits only: safe in file names, URLs and shells, no
+  quoting anywhere;
+- one case only, so two names never differ by case alone
+  (case-insensitive file systems, and humans);
+- few look-alikes: no vowels (also: no words in names), and none of l
+  (1), q (9, g), s (5), z (2); o and i are vowels. b (8) and g (9)
+  remain: 27 symbols need 17 letters, and these two are the least
+  confusing of the rest;
+- in ASCII order, so for one width sorting names sorts their numbers.
+
+Store names as first planned were `/pkg/<b27encode(sha256)>-name-version`,
+e.g. `fxynbkpx425c8gb14p0hxxc13hppwkyhjdm84n428v2y65vcf6p91b-hello-1.0`. docs/PKG.md has
+the names as built.
+
+## json
+
+```python
+import json
+
+deps = {"run": ["libc", "zlib"], "build": []}
+text = json.dumps(deps, indent=2, sort_keys=True)
+back: dict[str, list[str]] = json.loads(text)
+print(json.dumps(deps), back == deps)
+```
+
+```
+{"run": ["libc", "zlib"], "build": []} True
+```
+
+- `json.dumps(obj, indent=None, sort_keys=False, ensure_ascii=True,
+  separators=None)` and `json.dump(obj, fp, ...)` format exactly as
+  CPython: `", "` and `": "` (`","` with an indent), `\uXXXX` for
+  non-ASCII with ensure_ascii, empty `[]` and `{}`. obj is int, bool,
+  str, a list or tuple of them, or a dict with str (or int) keys,
+  nested; anything else is a compile-time error (CPython's TypeError).
+- `json.loads(s)` and `json.load(fp)` need the type of their result
+  from the context: `d: dict[str, list[str]] = json.loads(s)`, a return
+  value, an argument. Python's result is dynamic; Tryton builds the
+  value the type asks for: an object becomes a dict[str, V] (keys
+  in the document's order; a repeated key keeps its first place and its
+  last value, as CPython), an array a list[T].
+- A malformed document raises `json.JSONDecodeError` (a ValueError)
+  with CPython's text and position (`Expecting ',' delimiter: line 1
+  column 4 (char 3)`, `Illegal trailing comma before end of array`,
+  ...). The whole document is checked first, so that error comes as in
+  CPython even when the shape would not have fit.
+- A document that does not fit the type (an object where a list is
+  wanted, true for an int), null, a number with a fraction or exponent,
+  an int beyond a word, or a string a str cannot hold (NUL, above 9841)
+  is valid for CPython, so it stops the program (TypeError, ValueError,
+  OverflowError), which `except` cannot hide.
+- Not in v1: tuples or dicts with non-str keys as loads() targets
+  (CPython gives lists and str keys back), `cls=`, `default=`, floats.
+  Documents of mixed value types (`{"name": "x", "deps": [...]}`) need
+  one type for all values: an `object` type is open question 1 in
+  TRYTON.md.
+
+## sqlite3
+
+```python
+import sqlite3
+
+con = sqlite3.connect("pkgs.db")
+con.execute("CREATE TABLE IF NOT EXISTS pkg (name TEXT UNIQUE, size INTEGER)")
+con.executemany("INSERT INTO pkg VALUES (?, ?)", [("libc", 120), ("zlib", 40)])
+con.commit()
+rows: list[tuple[str, int]] = con.execute("SELECT * FROM pkg WHERE size > ?", (50,)).fetchall()
+print(rows)
+```
+
+```
+[('libc', 120)]
+```
+
+A program to run in trinix: /usr/share/doc/examples/sqlite.ty
+(os/share/doc/examples/sqlite.ty), `cd && ty /usr/share/doc/examples/sqlite.ty`.
+
+The SQLite port (ports/sqlite, the same version as the host's python3
+in the tests) with CPython's API and its default transaction rules.
+The runtime is ports/sqlite/tysql.c, in /usr/lib/libsqlite3.a with
+SQLite; ty links it when a program imports sqlite3.
+
+- `sqlite3.connect(path)` (`":memory:"` too) gives a
+  `sqlite3.Connection`: `cursor()`, `execute(sql, params)`,
+  `executemany(sql, seq)`, `executescript(sql)` (these three give a
+  `sqlite3.Cursor`), `commit()`, `rollback()`, `close()`,
+  `total_changes`, `in_transaction`, and `with con:`, which commits when
+  the body ends and rolls back when it raises (it does not close, as in
+  CPython).
+- A `sqlite3.Cursor` has `execute`, `executemany`, `executescript`,
+  `fetchone()`, `fetchall()`, `fetchmany(n=1)`, `close()`, `rowcount`
+  (the changes of an INSERT, UPDATE, DELETE or REPLACE, summed over
+  executemany; -1 for others) and `lastrowid`.
+- Transactions as CPython's default: an INSERT, UPDATE, DELETE or
+  REPLACE outside a transaction opens one (`BEGIN`), so its rows are
+  only kept after `commit()`; `close()` does not commit;
+  `executescript()` commits first.
+- Parameters (`?`) are a tuple or list of int, bool, str and bytes;
+  executemany takes a list of them.
+- Rows take their type from the context, as `json.loads`'s result does:
+  `row: tuple[int, str] = cur.fetchone()`, `rows: list[tuple[int,
+  str]] = cur.fetchall()`, a return value, an argument. A column is int
+  (INTEGER), str (TEXT) or bytes (BLOB); bool is refused at compile
+  time, since CPython gives an int back. Without a type in sight,
+  `cur.fetchone()[0]` is a compile-time error, and so is `for row in
+  cur` (fetch the rows into a typed list, then loop over it).
+- Errors are CPython's classes with SQLite's messages:
+  `sqlite3.Error` and under it `InterfaceError` and `DatabaseError`
+  (`OperationalError`, `IntegrityError`, `ProgrammingError`,
+  `DataError`, `InternalError`, `NotSupportedError`), chosen by SQLite's
+  result code as CPython does; `Incorrect number of bindings supplied`,
+  `You can only execute one statement at a time.`, `Cannot operate on a
+  closed database.` as in CPython. The class names are global in
+  Tryton: a program that imports sqlite3 cannot define its own `Error`
+  (or another of these names); that is a compile-time error.
+- What CPython would give but Tryton v1 cannot hold stops the program
+  (which `except` cannot hide): a NULL column (None), a REAL column
+  (float), an INTEGER beyond a Tryton int (3^27), a column of another
+  type or a row of another width than the program's tuple, `fetchone()`
+  with no row left (None), and `lastrowid` before any execute (None).
+  They wait for open questions 1 (an `object` type, or Optional) and 6
+  (floats) in TRYTON.md.
+- Text: SQLite works in UTF-8 and a str is code points, so the SQL,
+  bound text, column text and messages are converted (characters above
+  9841 in a column stop the program, as decode() does). The database
+  file is SQLite's own format, one byte per tryte, which the host's
+  sqlite3 reads (ports/sqlite/TRINIX.md). The path is passed as trinix's
+  file names are, one code point per tryte.
+- Not in v1: named parameters (`:name` with a dict), `Row` and
+  `row_factory`, `description`, `isolation_level` and `autocommit`,
+  `create_function`, `iterdump`, `backup`, `sqlite3.Warning`.

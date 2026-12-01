@@ -1,0 +1,12 @@
+# sqlite.ty - Tryton's sqlite3 module (docs/TRYTON-LIB.md "sqlite3").
+# Run it twice: the table is in pkgs.db, in the current directory, and
+# each run adds a row. Rows need a type, as here: list[tuple[str, int]].
+import sqlite3
+
+con = sqlite3.connect("pkgs.db")
+con.execute("CREATE TABLE IF NOT EXISTS pkg (name TEXT, size INTEGER)")
+con.execute("INSERT INTO pkg VALUES (?, ?)", ("libc", 120))
+con.commit()
+rows: list[tuple[str, int]] = con.execute("SELECT * FROM pkg").fetchall()
+print(rows)
+con.close()

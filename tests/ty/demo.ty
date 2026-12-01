@@ -1,0 +1,12 @@
+def fib(n: int) -> int:
+    a, b = 0, 1
+    for i in range(n):
+        a, b = b, a + b
+    return a
+
+words: list[str] = []
+for w in "the quick brown fox".split():
+    words.append(w.upper())
+print(fib(30), words, sep=" | ")
+print(f"-7 // 2 = {-7 // 2}, -7 % 2 = {-7 % 2}")
+print(tdot(13, -13), tsum(40))

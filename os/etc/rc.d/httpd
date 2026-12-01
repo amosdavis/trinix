@@ -1,0 +1,16 @@
+# /etc/rc.d/httpd - the small web server (os/bin/httpd.c): files from
+# /var/www and GET /health. From the host: trinix.sh -N 8080:80.
+. /etc/rc.subr
+
+name=httpd
+command=/bin/httpd
+command_args=
+start_precmd=httpd_prestart
+
+httpd_prestart()
+{
+    mkdir -p /var/www
+}
+
+load_rc_config
+run_rc_command "$1"

@@ -1,0 +1,4 @@
+# error: a socket cannot be printed
+import socket
+s = socket.socket()
+print(s)

@@ -1,0 +1,5 @@
+# error: 'raise ... from' is not in Tryton v1
+try:
+    int("x")
+except ValueError as e:
+    raise RuntimeError("bad") from e

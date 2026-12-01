@@ -1,0 +1,6 @@
+# sourced by os/install.sh: deco's menu, profile and help files
+$T mkdir $IMG /usr/share/deco
+$T mkdir $IMG /usr/share/deco/help
+put ports/deco/menu /usr/share/deco/menu
+put ports/deco/profile /usr/share/deco/profile
+for f in ports/deco/help/*; do put $f /usr/share/deco/help/$(basename $f); done

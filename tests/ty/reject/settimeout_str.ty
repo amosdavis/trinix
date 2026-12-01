@@ -1,0 +1,5 @@
+# error: settimeout() (whole seconds or None
+import socket
+s = socket.socket()
+n = "1"
+s.settimeout(n)

@@ -1,0 +1,17 @@
+; crt.tas - bare-metal runtime for compiler tests: S mode, no kernel.
+        .text
+        .global _start, putchar, exit, __rt_alloc
+        .extern main
+_start: LI    sp, 3000000
+        MOV   fp, sp
+        CALL  main
+        HALT                    ; exit code = main's return value
+putchar:
+        LDW   r1, 0(sp)
+        STW   r1, -1(r0)
+        RET
+exit:   LDW   r1, 0(sp)
+        HALT
+__rt_alloc:                     ; no heap here: rt.c keeps its small tables
+        MOVI  r1, 0
+        RET

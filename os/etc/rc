@@ -1,0 +1,12 @@
+# /etc/rc - run by init (as root, with sh) once at boot, before login.
+# Add commands for startup here; a failure is logged (see dmesg).
+#
+# Examples:
+#   sysctl kernel.core_pattern=/tmp/core.%e.%p
+#   rm -f /tmp/*
+#   /usr/local/bin/mydaemon &
+
+# a local file for site-specific commands, if one exists
+if [ -r /etc/rc.local ]; then
+    . /etc/rc.local
+fi

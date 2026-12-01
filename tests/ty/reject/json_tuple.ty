@@ -1,0 +1,4 @@
+# error: json.loads() gives a list, not a tuple
+import json
+t: tuple[int, int] = json.loads("[1, 2]")
+print(t)

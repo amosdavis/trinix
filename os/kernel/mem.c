@@ -1,0 +1,286 @@
+/* mem.c - physical frames, user address spaces, user memory access.
+ *
+ * A frame is one page (PAGE trytes). fref[] holds a reference count per
+ * frame (text pages are shared between fork()ed processes). The page
+ * tables are the machine's (arch/trivm/pmap.c): this file maps, looks
+ * up and unmaps pages only through pmap_*.
+ */
+#include "kernel.h"
+
+#define MAXFRAMES 59049             /* 3^10 frames = 3^17 trytes of RAM */
+
+long nframes, first_frame;
+static refcnt_t fref[MAXFRAMES];       /* machine.h: char is enough only where it is a tryte */
+static long hint, nfree;               /* frames with no reference */
+
+void mem_init(long kernel_end)
+{
+    nframes = bootinfo_memsz() / PAGE;
+    if (nframes > MAXFRAMES) nframes = MAXFRAMES;
+    first_frame = (kernel_end + PAGE - 1) / PAGE;
+    for (long f = 0; f < nframes; f++) fref[f] = f < first_frame ? 1 : 0;
+    hint = first_frame;
+    nfree = nframes - first_frame;
+    long rb, rs;                         /* the firmware's own RAM (riscv64's SBI part) */
+    bootinfo_resv(&rb, &rs);
+    if (rs > 0)
+        for (long f = V2P((char *)rb) / PAGE; f < (V2P((char *)rb + rs) + PAGE - 1) / PAGE && f < nframes; f++)
+            if (f >= first_frame && !fref[f]) { fref[f] = 1; nfree--; }
+}
+
+long frames_free(void) { return nfree; }
+
+/* Boot argument "vmcheck" (trivm -B vmcheck), a debug mode: a free frame
+ * holds a poison value in every word, and taking it checks that nobody
+ * wrote it after it was freed (a stale mapping or TLB entry would);
+ * a page table taken from the pool must be all zero. A violation
+ * panics with the frame. Slow: for hunting races, not for use. */
+int vm_check;
+#define POISON (-1162261467L)          /* -3^19 */
+
+static void poison(long f)
+{
+    long *w = (long *)P2V(f * PAGE);
+    for (int k = 0; k < PAGE / WORD; k++) w[k] = POISON;
+}
+
+static void check_poison(long f)
+{
+    long *w = (long *)P2V(f * PAGE);
+    for (int k = 0; k < PAGE / WORD; k++)
+        if (w[k] != POISON) {
+            kprintf("vmcheck: free frame %ld, word %d = %ld: written after it was freed\n", f, k, w[k]);
+            panic("vmcheck");
+        }
+}
+
+void vm_check_on(void)
+{
+    vm_check = 1;
+    for (long f = first_frame; f < nframes; f++) if (!fref[f]) poison(f);
+    kprintf("vmcheck: free frames poisoned\n");
+}
+
+/* returns a zeroed frame number, 0 when memory is exhausted */
+/* a frame as it is (the caller fills all of it) */
+long frame_alloc_raw(void)
+{
+    BKL_HELD("frame_alloc");
+    for (long i = 0; i < nframes; i++) {
+        long f = hint + i;
+        if (f >= nframes) f = f - nframes + first_frame;
+        if (f < first_frame) continue;
+        if (!fref[f]) {
+            if (vm_check) check_poison(f);
+            fref[f] = 1;
+            nfree--;
+            hint = f + 1;
+            return f;
+        }
+    }
+    return 0;
+}
+
+/* a frame, zeroed: without the lock when the call site allows it (the
+ * frame is ours already, nobody else can reach it) */
+long frame_alloc(void)
+{
+    long f = frame_alloc_raw();
+    if (!f) return 0;
+    if (UNLOCKING()) kzero_unlocked(P2V(f * PAGE), PAGE);
+    else kmemset(P2V(f * PAGE), 0, PAGE);
+    return f;
+}
+
+void frame_ref(long f) { fref[f]++; }
+
+void frame_unref(long f)
+{
+    if (f < first_frame || f >= nframes || fref[f] <= 0) panic("frame_unref");
+    if (--fref[f] == 0) {
+        nfree++;
+        if (vm_check) poison(f);
+    }
+}
+
+/* n contiguous zeroed frames: the kernel's address of them, 0 if none */
+char *frames_alloc(int n)
+{
+    for (long f = first_frame; f + n <= nframes; f++) {
+        int ok = 1;
+        for (int k = 0; k < n; k++) if (fref[f + k]) { ok = 0; f += k; break; }
+        if (!ok) continue;
+        for (int k = 0; k < n; k++) {
+            if (vm_check) check_poison(f + k);
+            fref[f + k] = 1;
+            kmemset(P2V((f + k) * PAGE), 0, PAGE);
+        }
+        nfree -= n;
+        return P2V(f * PAGE);
+    }
+    return 0;
+}
+
+/* map fresh zeroed rw pages over [va_lo, va_hi); 0 ok, -1 no memory */
+int uvm_map_zero(struct proc *p, long va_lo, long va_hi)
+{
+    for (long pg = va_lo / PAGE; pg * PAGE < va_hi; pg++) {
+        if (pmap_lookup(p->tg->pt, pg, 0)) continue;
+        long f = frame_alloc();
+        if (!f) return -1;
+        pmap_enter(p->tg->pt, pg, f, PROT_RW);
+    }
+    return 0;
+}
+
+/* The mapped pages of p in order, from uvm_next(p, -1) on, -1 after
+ * the last. Pages lie below the break (text, data, heap) or in the
+ * stack; the hole between is not looked at. A process without those set
+ * up yet (stack_lo 0) is looked at whole. The machine finds the mapped
+ * pages of a range (pmap_next). */
+long uvm_next(struct proc *p, long pg)
+{
+    long pt = p->tg->pt, top = USTACK_TOP / PAGE;
+    long lo = (p->tg->brk + PAGE - 1) / PAGE, hi = p->tg->stack_lo / PAGE;   /* the hole */
+    pg++;
+    if (lo < hi && pg < lo) {
+        pg = pmap_next(pt, pg, lo);
+        if (pg < lo) return pg;
+    }
+    if (lo < hi && pg < hi) pg = hi;
+    pg = pmap_next(pt, pg, top);
+    return pg < top ? pg : -1;
+}
+
+/* pages of p mapped (/proc, procinfo) */
+long uvm_pages(struct proc *p)
+{
+    long n = 0;
+    if (p->tg && p->tg->pt) for (long pg = uvm_next(p, -1); pg >= 0; pg = uvm_next(p, pg)) n++;
+    return n;
+}
+
+void uvm_unmap(struct proc *p, long va_lo, long va_hi)
+{
+    long pt = p->tg->pt, end = (va_hi + PAGE - 1) / PAGE;
+    if (end > USTACK_TOP / PAGE) end = USTACK_TOP / PAGE;
+    for (long pg = pmap_next(pt, (va_lo + PAGE - 1) / PAGE, end); pg < end; pg = pmap_next(pt, pg + 1, end)) {
+        frame_unref(pmap_lookup(pt, pg, 0));
+        pmap_remove(pt, pg);
+    }
+}
+
+void uvm_free(struct proc *p)
+{
+    if (!p->tg->pt) return;
+    for (long pg = uvm_next(p, -1); pg >= 0; pg = uvm_next(p, pg)) {
+        frame_unref(pmap_lookup(p->tg->pt, pg, 0));
+        pmap_remove(p->tg->pt, pg);                /* the table goes back clean */
+    }
+    pmap_destroy(p->tg->pt);
+    p->tg->pt = 0;
+}
+
+/* duplicate an address space: read-only (text) pages are shared */
+int uvm_copy(struct proc *dst, struct proc *src)
+{
+    for (long pg = uvm_next(src, -1); pg >= 0; pg = uvm_next(src, pg)) {
+        int prot;
+        long sf = pmap_lookup(src->tg->pt, pg, &prot);
+        if (prot == PROT_R) {
+            frame_ref(sf);
+            pmap_enter(dst->tg->pt, pg, sf, PROT_R);
+            continue;
+        }
+        long f = frame_alloc_raw();           /* all of it is copied over */
+        if (!f) return -1;
+        if (UNLOCKING()) kcopy_unlocked(P2V(f * PAGE), P2V(sf * PAGE), PAGE);
+        else kmemcpy(P2V(f * PAGE), P2V(sf * PAGE), PAGE);
+        pmap_enter(dst->tg->pt, pg, f, PROT_RW);
+    }
+    return 0;
+}
+
+/* grow the stack down to cover va; 0 ok */
+static int grow_stack(struct proc *p, long va)
+{
+    if (va >= p->tg->stack_lo || va < USTACK_TOP - USTACK_MAX || va < p->tg->brk + PAGE) return -1;
+    long lo = va / PAGE * PAGE;
+    if (uvm_map_zero(p, lo, p->tg->stack_lo) < 0) return -1;
+    p->tg->stack_lo = lo;
+    return 0;
+}
+
+int stack_fault(struct proc *p, long va) { return grow_stack(p, va); }
+
+long va2pa(struct proc *p, long va, int write)
+{
+    if (va < 0 || va >= USTACK_TOP) return -1;
+    int prot;
+    long f = pmap_lookup(p->tg->pt, va / PAGE, &prot);
+    if (!f) {
+        if (grow_stack(p, va) < 0) return -1;
+        f = pmap_lookup(p->tg->pt, va / PAGE, &prot);
+    }
+    if (prot != PROT_RW && write) return -1;
+    return f * PAGE + va % PAGE;
+}
+
+int copyout(struct proc *p, long va, char *src, long n)
+{
+    while (n > 0) {
+        long pa = va2pa(p, va, 1);
+        if (pa < 0) return -1;
+        long k = PAGE - va % PAGE;
+        if (k > n) k = n;
+        kmemcpy(P2V(pa), src, k);
+        va += k;
+        src += k;
+        n -= k;
+    }
+    return 0;
+}
+
+int copyin(struct proc *p, char *dst, long va, long n)
+{
+    while (n > 0) {
+        long pa = va2pa(p, va, 0);
+        if (pa < 0) return -1;
+        long k = PAGE - va % PAGE;
+        if (k > n) k = n;
+        kmemcpy(dst, P2V(pa), k);
+        va += k;
+        dst += k;
+        n -= k;
+    }
+    return 0;
+}
+
+/* copy a NUL-terminated string; -1 fault, -2 too long */
+int copyinstr(struct proc *p, char *dst, long va, long max)
+{
+    for (long i = 0; i < max; i++) {
+        long pa = va2pa(p, va + i, 0);
+        if (pa < 0) return -1;
+        dst[i] = *P2V(pa);
+        if (!dst[i]) return 0;
+    }
+    return -2;
+}
+
+int fetchword(struct proc *p, long va, long *v)
+{
+    if (va % WORD) return -1;
+    long pa = va2pa(p, va, 0);
+    if (pa < 0) return -1;
+    *v = *(long *)P2V(pa);
+    return 0;
+}
+
+/* the bit-operator helpers (os/lib/arch/trivm/rt.c) ask for a table when they get
+ * busy; the kernel gives none, and they keep the small one */
+void *__rt_alloc(long n)
+{
+    (void)n;
+    return 0;
+}

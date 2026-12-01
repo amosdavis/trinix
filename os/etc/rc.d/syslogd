@@ -1,0 +1,22 @@
+# Local system log. Configure syslogd_flags in /etc/rc.conf.
+. /etc/rc.subr
+
+name=syslogd
+command=/sbin/syslogd
+command_args=
+start_postcmd=syslogd_ready
+
+syslogd_ready()
+{
+    _tries=0
+    # a loaded host can start it slowly: up to 30 s, as long as it lives
+    while kill -0 "$1" 2>/dev/null && [ "$_tries" -lt 30 ]; do
+        /sbin/syslogd -c && return 0
+        _tries=$((_tries + 1))
+        sleep 1
+    done
+    return 1
+}
+
+load_rc_config
+run_rc_command "$1"

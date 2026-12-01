@@ -1,0 +1,11 @@
+# kilo: antirez's small editor (ports/kilo)
+name = kilo
+version = 0.0.1
+revision = 1
+summary = a small text editor: Ctrl-S saves, Ctrl-Q quits
+license = BSD-2-Clause
+homepage = https://github.com/antirez/kilo
+machines = trivm riscv64
+depends =
+file = bin/kilo {build}/ports/kilo/kilo.{x}
+link = bin/kilo

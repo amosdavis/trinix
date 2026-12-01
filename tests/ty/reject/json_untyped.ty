@@ -1,0 +1,4 @@
+# error: needs the type of its result
+import json
+d = json.loads("{}")
+print(d)

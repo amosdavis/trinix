@@ -1,0 +1,2 @@
+# error: NUL characters
+print("a\0b")

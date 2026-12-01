@@ -1,0 +1,37 @@
+"""tnn on a small hand-made model (tiny.tnn): every function of the
+module, with values the planes cannot hold, negative inputs, a row
+width that is not a multiple of 27, and junk in the trits past a row."""
+import tnn
+
+
+def layers(m: tnn.Model, x: list[int]) -> list[int]:
+    """forward(), written out: planes, dense, requant between layers"""
+    for i in range(m.nlayers):
+        x = tnn.dense(m, i, tnn.planes(x, m.planes))
+        if i < m.nlayers - 1:
+            x = tnn.requant(x, m.levels)
+    return x
+
+
+m = tnn.load("tiny.tnn")
+print(m.name, m.levels, m.planes, m.nlayers, tnn.shape(m, 0), tnn.shape(m, 1))
+
+x: list[int] = []
+for k in range(30):
+    x.append(k * 7 % 11 - 3)            # -3..7: 7 needs more than 2 planes
+p = tnn.planes(x, m.planes)
+print(len(p), p)
+print(tnn.planes([5, -5, 13, -13, 40], 4), tnn.planes([5, -5, 13, -13, 40], 1))
+print(tnn.planes([], 3), len(tnn.planes([1] * 28, 27)))
+h = tnn.dense(m, 0, p)
+q = tnn.requant(h, m.levels)
+print(h, q)                             # requant returns a new list
+print(tnn.requant([0, -3, 0], 4), tnn.requant([], 4), tnn.requant([7, -7, 3, 1], 9))
+y = tnn.dense(m, 1, tnn.planes(q, m.planes))
+print(y, tnn.forward(m, x), layers(m, x), tnn.argmax(y))
+print(tnn.argmax([2, 9, 9, -1]), tnn.argmax([-5]))
+print(tnn.dense(m, 0, [1, 3812798742493, -1, -3812798742493]))
+print(tnn.dense(m, 0, [4, 2, 0, 0, -13, 1]))     # three planes
+for s in range(-4, 5):
+    print(s, tnn.forward(m, [s] * 30), end="; ")
+print()

@@ -1,0 +1,545 @@
+/* sysfile.c - file-related system calls (numbers: docs/OS.md). */
+#include "kernel.h"
+
+#define O_WRONLY 1
+#define O_RDWR   2
+#define O_CREAT  64
+#define O_TRUNC  512
+#define O_APPEND 1024
+#define O_NONBLOCK 2048
+#define O_CLOEXEC 524288
+
+static struct file *getf(long fd) { return fd_get(cur->tg, fd); }
+
+static int getpath(long va, char *buf)
+{
+    int r = copyinstr(cur, buf, va, MAXPATH);
+    if (r == -1) return -EFAULT;
+    if (r == -2) return -ENAMETOOLONG;
+    if (!buf[0]) return -ENOENT;
+    return 0;
+}
+
+static struct inode *create_mode(char *path, long type, long major, long minor, long mode, int *err);
+
+static struct inode *create(char *path, long type, long major, long minor, int *err)
+{
+    return create_mode(path, type, major, minor, type == T_DIR ? 0777 : 0666, err);
+}
+
+/* a regular file for the kernel itself (core dumps) */
+struct inode *kcreate_file(char *path, long mode, int *err)
+{
+    return create_mode(path, T_FILE, 0, 0, mode, err);
+}
+
+/* a new node of another type (bind()'s T_SOCK): -EEXIST if the path is taken */
+struct inode *kcreate_node(char *path, long type, long mode, int *err)
+{
+    return create_mode(path, type, 0, 0, mode, err);
+}
+
+static struct inode *create_mode(char *path, long type, long major, long minor, long mode, int *err)
+{
+    char name[DIRSIZ];
+    struct inode *dp = nameiparent(path, name), *ip;
+    *err = 0;
+    if (root_ro && dp && dp->inum < PROC_INO) {        /* creating on a read-only root */
+        struct inode *ex = dirlookup(dp, name, 0);
+        if (ex) iput(ex);
+        else { iput(dp); *err = -EROFS; return 0; }
+    }
+    if (!dp) { *err = -namei_err; return 0; }
+    ip = dirlookup(dp, name, 0);
+    if (ip) {
+        iput(dp);
+        if (type == T_FILE && (ip->type == T_FILE || ip->type == T_DEV)) return ip;
+        iput(ip);
+        *err = -EEXIST;
+        return 0;
+    }
+    if (!permitted(dp, 2) || !permitted(dp, 1)) { iput(dp); *err = -EACCES; return 0; }
+    ip = ialloc(type);
+    if (!ip) { iput(dp); *err = -ENOSPC; return 0; }
+    ip->nlink = 1;
+    ip->mode = type == T_SYMLINK ? 0777 : mode - (__and(mode, cur->umask));
+    ip->uid = cur->uid;
+    ip->gid = cur->gid;
+    ip->major = major;
+    ip->minor = minor;
+    iupdate(ip);
+    if (type == T_DIR) {
+        dirlink(ip, ".", ip->inum);
+        dirlink(ip, "..", dp->inum);
+        dp->nlink++;
+        iupdate(dp);
+    }
+    int r = dirlink(dp, name, ip->inum);
+    iput(dp);
+    if (r < 0) {
+        ip->nlink = 0;
+        iupdate(ip);
+        iput(ip);
+        *err = r;
+        return 0;
+    }
+    return ip;
+}
+
+static long sys_open(long pva, long flags, long mode)
+{
+    char path[MAXPATH];
+    int err = getpath(pva, path);
+    struct inode *ip;
+    int created = 0;
+    if (err) return err;
+    if ((flags & O_CREAT) && (ip = namei(path)) != 0) {
+        /* exists (possibly through a symlink) */
+    } else if (flags & O_CREAT) {
+        ip = create_mode(path, T_FILE, 0, 0, mode ? mode : 0666, &err);
+        if (!ip) return err;
+        created = 1;
+    } else {
+        ip = namei(path);
+        if (!ip) return -namei_err;
+    }
+    int acc = (int)(flags % 4);
+    if (ip->type == T_SOCK) { iput(ip); return -ENXIO; }     /* a socket is connected to, not opened */
+    if (ip->type == T_DIR && acc != 0) { iput(ip); return -EISDIR; }
+    if ((acc != 0 || (flags & O_TRUNC)) && fs_ro_inode(ip)) { iput(ip); return -EROFS; }
+    if (!created && ((acc != O_WRONLY && !permitted(ip, 4)) ||
+                     ((acc == O_WRONLY || acc == O_RDWR) && !permitted(ip, 2)))) {
+        iput(ip);
+        return -EACCES;
+    }
+    struct file *f = file_alloc();
+    if (!f) { iput(ip); return -ENFILE; }
+    f->type = FD_INODE;
+    f->ip = ip;
+    f->readable = acc != O_WRONLY;
+    f->writable = acc == O_WRONLY || acc == O_RDWR;
+    f->append = (flags & O_APPEND) != 0;
+    f->nonblock = (flags & O_NONBLOCK) != 0;
+    if (ip->type == T_DEV && (err = (int)dev_open(f, flags)) < 0) { file_close(f); return err; }
+    int fd = fdalloc(f);
+    if (fd < 0) { file_close(f); return fd; }
+    cur->tg->cloexec[fd] = (flags & O_CLOEXEC) != 0;
+    if ((flags & O_TRUNC) && f->writable && ip->type == T_FILE) itrunc(ip);
+    return fd;
+}
+
+/* normalize a path against the cwd into out (absolute, no . or ..) */
+static int path_join(char *base, char *arg, char *out)
+{
+    char tmp[MAXPATH * 2];
+    long n = 0;
+    if (arg[0] != '/') {
+        safestrcpy(tmp, base, MAXPATH);
+        n = kstrlen(tmp);
+        tmp[n++] = '/';
+    }
+    safestrcpy(tmp + n, arg, MAXPATH);
+    long o = 0;
+    char *p = tmp;
+    out[0] = '/';
+    o = 1;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        char *s = p;
+        while (*p && *p != '/') p++;
+        long len = p - s;
+        if (len == 1 && s[0] == '.') continue;
+        if (len == 2 && s[0] == '.' && s[1] == '.') {
+            if (o > 1) {
+                o--;
+                while (o > 1 && out[o - 1] != '/') o--;
+                if (o > 1) o--;
+                if (o == 0) o = 1;
+            }
+            continue;
+        }
+        if (o + len + 2 >= MAXPATH) return -ENAMETOOLONG;
+        if (o > 1) out[o++] = '/';
+        kmemcpy(out + o, s, len);
+        o += len;
+    }
+    out[o] = 0;
+    return 0;
+}
+
+static long sys_chdir(long pva)
+{
+    char path[MAXPATH], norm[MAXPATH];
+    int err = getpath(pva, path);
+    if (err) return err;
+    struct inode *ip = namei(path);
+    if (!ip) return -namei_err;
+    if (ip->type != T_DIR) { iput(ip); return -ENOTDIR; }
+    if (!permitted(ip, 1)) { iput(ip); return -EACCES; }
+    if (path_join(cur->tg->cwdpath, path, norm) < 0) { iput(ip); return -ENAMETOOLONG; }
+    iput(cur->tg->cwd);
+    cur->tg->cwd = ip;
+    safestrcpy(cur->tg->cwdpath, norm, MAXPATH);
+    return 0;
+}
+
+static long sys_unlink(long pva)
+{
+    char path[MAXPATH], name[DIRSIZ], de[DIRENT];
+    long off;
+    int err = getpath(pva, path);
+    if (err) return err;
+    struct inode *dp = nameiparent(path, name);
+    if (!dp) return -ENOENT;
+    if (!kstrcmp(name, ".") || !kstrcmp(name, "..")) { iput(dp); return -EINVAL; }
+    if (is_proc_dir(dp) || !permitted(dp, 2)) { iput(dp); return -EACCES; }
+    struct inode *ip = dirlookup(dp, name, &off);
+    if (!ip) { iput(dp); return -ENOENT; }
+    if (ip->type == T_DIR && !dir_isempty(ip)) { iput(ip); iput(dp); return -ENOTEMPTY; }
+    kmemset(de, 0, DIRENT);
+    writei(dp, 0, (long)de, off, DIRENT);
+    if (ip->type == T_DIR) { dp->nlink--; iupdate(dp); }   /* its ".." is gone */
+    ip->nlink--;
+    iupdate(ip);
+    iput(ip);
+    iput(dp);
+    return 0;
+}
+
+static long sys_rename(long ova, long nva)
+{
+    char op[MAXPATH], np[MAXPATH], oname[DIRSIZ], nname[DIRSIZ], de[DIRENT];
+    long ooff;
+    int err = getpath(ova, op);
+    if (err) return err;
+    if ((err = getpath(nva, np)) != 0) return err;
+    struct inode *odp = nameiparent(op, oname);
+    if (!odp) return -namei_err;
+    if (!permitted(odp, 2)) { iput(odp); return -EACCES; }
+    struct inode *ip = dirlookup(odp, oname, &ooff);
+    if (!ip || !kstrcmp(oname, ".") || !kstrcmp(oname, "..")) {
+        if (ip) iput(ip);
+        iput(odp);
+        return ip ? -EINVAL : -ENOENT;
+    }
+    struct inode *ndp = nameiparent(np, nname);
+    if (!ndp || ndp == ip) {
+        if (ndp) iput(ndp);
+        iput(ip);
+        iput(odp);
+        return ndp ? -EINVAL : -ENOENT;
+    }
+    struct inode *old = dirlookup(ndp, nname, 0);
+    if (old) {
+        int bad = old->type == T_DIR || ip->type == T_DIR;
+        iput(old);
+        if (bad) { iput(ndp); iput(ip); iput(odp); return -EEXIST; }
+        iput(ndp);
+        iput(ip);
+        iput(odp);
+        if ((err = (int)sys_unlink(nva)) < 0) return err;
+        return sys_rename(ova, nva);
+    }
+    if ((err = dirlink(ndp, nname, ip->inum)) < 0) { iput(ndp); iput(ip); iput(odp); return err; }
+    kmemset(de, 0, DIRENT);
+    writei(odp, 0, (long)de, ooff, DIRENT);
+    if (ip->type == T_DIR && odp != ndp) {
+        long doff;
+        struct inode *dd = dirlookup(ip, "..", &doff);
+        if (dd) iput(dd);
+        kmemset(de, 0, DIRENT);
+        putword(de, ndp->inum);
+        safestrcpy(de + WORD, "..", DIRSIZ);
+        writei(ip, 0, (long)de, doff, DIRENT);
+        odp->nlink--;
+        iupdate(odp);
+        ndp->nlink++;
+        iupdate(ndp);
+    }
+    iput(ndp);
+    iput(ip);
+    iput(odp);
+    return 0;
+}
+
+static long stat_inode(struct inode *ip, long va)
+{
+    long st[9];
+    st[0] = 1;
+    st[1] = ip->inum;
+    st[2] = ip->type;
+    st[3] = ip->nlink;
+    st[4] = ip->size;
+    st[5] = ip->mtime;
+    st[6] = ip->mode;
+    st[7] = ip->uid;
+    st[8] = ip->gid;
+    if (copyout(cur, va, (char *)st, sizeof st) < 0) return -EFAULT;
+    return 0;
+}
+
+static long sys_link(long ova, long nva)
+{
+    char op[MAXPATH], np[MAXPATH], name[DIRSIZ];
+    int err;
+    if ((err = getpath(ova, op)) != 0) return err;
+    if ((err = getpath(nva, np)) != 0) return err;
+    struct inode *ip = namei(op);
+    if (!ip) return -ENOENT;
+    if (ip->type == T_DIR) { iput(ip); return -EPERM; }
+    struct inode *dp = nameiparent(np, name);
+    if (!dp) { iput(ip); return -namei_err; }
+    if (!permitted(dp, 2)) { iput(dp); iput(ip); return -EACCES; }
+    err = dirlink(dp, name, ip->inum);
+    iput(dp);
+    if (err == 0) { ip->nlink++; iupdate(ip); }
+    iput(ip);
+    return err;
+}
+
+static long sys_symlink(long tva, long lva)
+{
+    char target[MAXPATH], lp[MAXPATH];
+    int err;
+    if ((err = getpath(tva, target)) != 0) return err;
+    if ((err = getpath(lva, lp)) != 0) return err;
+    struct inode *ip = create(lp, T_SYMLINK, 0, 0, &err);
+    if (!ip) return err;
+    if (ip->type != T_SYMLINK) { iput(ip); return -EEXIST; }
+    writei(ip, 0, (long)target, 0, kstrlen(target));
+    iput(ip);
+    return 0;
+}
+
+static long sys_readlink(long pva, long buf, long n)
+{
+    char path[MAXPATH], t[MAXPATH];
+    int err;
+    if ((err = getpath(pva, path)) != 0) return err;
+    struct inode *ip = namei_nofollow(path);
+    if (!ip) return -ENOENT;
+    if (ip->type != T_SYMLINK) { iput(ip); return -EINVAL; }
+    long k = ip->size < n ? ip->size : n;
+    if (k > MAXPATH) k = MAXPATH;
+    readi(ip, 0, (long)t, 0, k);
+    iput(ip);
+    if (copyout(cur, buf, t, k) < 0) return -EFAULT;
+    return k;
+}
+
+long sys_file(long num, long a1, long a2, long a3)
+{
+    struct file *f, *rf, *wf;
+    int err, fd;
+    /* calls that change the file system: not on a read-only root */
+    if (root_ro && (num == 16 || num == 28 || num == 30 || num == 46 || num == 47 ||
+                    (num >= 50 && num <= 54)))
+        return -EROFS;
+    switch (num) {
+    case 3:
+        if (!(f = getf(a1))) return -EBADF;
+        if (a3 < 0) return -EINVAL;
+        return file_read(f, a2, a3);
+    case 4:
+        if (!(f = getf(a1))) return -EBADF;
+        if (a3 < 0) return -EINVAL;
+        return file_write(f, a2, a3);
+    case 5: return sys_open(a1, a2, a3);
+    case 6:
+        if (!(f = getf(a1))) return -EBADF;
+        fd_clear(cur->tg, a1);
+        flock_close(f, cur->pid);
+        file_close(f);
+        return 0;
+    case 12:
+        if (!(f = getf(a1))) return -EBADF;
+        fd = fdalloc(f);
+        if (fd >= 0) file_dup(f);
+        return fd;
+    case 13: {
+        int fds[2];                                   /* pipe(int fds[2]) */
+        if ((err = pipe_alloc(&rf, &wf)) < 0) return err;
+        fds[0] = fdalloc(rf);
+        if (fds[0] < 0) { file_close(rf); file_close(wf); return fds[0]; }
+        fds[1] = fdalloc(wf);
+        if (fds[1] < 0) { fd_clear(cur->tg, fds[0]); file_close(rf); file_close(wf); return fds[1]; }
+        if (copyout(cur, a1, (char *)fds, sizeof fds) < 0) {
+            fd_clear(cur->tg, fds[0]);
+            fd_clear(cur->tg, fds[1]);
+            file_close(rf);
+            file_close(wf);
+            return -EFAULT;
+        }
+        return 0;
+    }
+    case 14: return sys_chdir(a1);
+    case 15: {
+        char path[MAXPATH];
+        if ((err = getpath(a1, path)) != 0) return err;
+        struct inode *ip = create_mode(path, T_DIR, 0, 0, a2 > 0 ? a2 : 0777, &err);
+        if (!ip) return err;
+        iput(ip);
+        return 0;
+    }
+    case 16: return sys_unlink(a1);
+    case 17: {
+        if (!(f = getf(a1))) return -EBADF;
+        if (f->type == FD_INODE) return stat_inode(f->ip, a2);
+        long st[9];
+        kmemset((char *)st, 0, sizeof st);
+        st[2] = f->type == FD_SOCKET ? 6 : 4;         /* T_SOCK, T_FIFO (libc typebits) */
+        st[6] = 0600;
+        st[7] = cur->uid;
+        st[8] = cur->gid;
+        if (copyout(cur, a2, (char *)st, sizeof st) < 0) return -EFAULT;
+        return 0;
+    }
+    case 21:
+        if (!(f = getf(a1))) return -EBADF;
+        if (f->type != FD_INODE) return -ESPIPE;
+        if (f->ip->type == T_DEV && f->ip->major != DEV_DISK) return -ESPIPE;
+        if (a3 == 0) f->off = a2;
+        else if (a3 == 1) f->off += a2;
+        else if (a3 == 2) f->off = f->ip->size + a2;
+        else return -EINVAL;
+        if (f->off < 0) f->off = 0;
+        return f->off;
+    case 22: {
+        long n = kstrlen(cur->tg->cwdpath) + 1;
+        if (a2 < n) return -EINVAL;
+        if (copyout(cur, a1, cur->tg->cwdpath, n) < 0) return -EFAULT;
+        return n - 1;
+    }
+    case 26:
+        if (!(f = getf(a1)) || a2 < 0 || a2 >= cur->tg->nofile_cur) return -EBADF;
+        if (a1 == a2) return a2;
+        if ((err = (int)fd_room(cur->tg, a2)) < 0) return err;
+        if (cur->tg->ofile[a2]) { flock_close(cur->tg->ofile[a2], cur->pid); file_close(cur->tg->ofile[a2]); }
+        cur->tg->ofile[a2] = file_dup(f);
+        cur->tg->cloexec[a2] = 0;
+        return a2;
+    case 28: return sys_rename(a1, a2);
+    case 46: case 47: case 49: {
+        char path[MAXPATH];
+        if ((err = getpath(a1, path)) != 0) return err;
+        struct inode *ip = namei(path);
+        if (!ip) return -namei_err;
+        long r = 0;
+        if (num == 46) {                              /* chmod */
+            if (cur->uid != 0 && cur->uid != ip->uid) r = -EPERM;
+            else { ip->mode = a2 % 4096; iupdate(ip); }
+        } else if (num == 47) {                       /* chown */
+            if (cur->uid != 0) r = -EPERM;
+            else {
+                if (a2 >= 0) ip->uid = a2;
+                if (a3 >= 0) ip->gid = a3;
+                ip->mode = ip->mode % 1024;           /* drop setuid/setgid */
+                iupdate(ip);
+            }
+        } else {                                      /* access, by the real ids */
+            int su = cur->uid, sg = cur->gid;
+            cur->uid = cur->ruid;
+            cur->gid = cur->rgid;
+            if ((a2 / 4 % 2 && !permitted(ip, 4)) || (a2 / 2 % 2 && !permitted(ip, 2)) ||
+                (a2 % 2 && !permitted(ip, 1))) r = -EACCES;
+            cur->uid = su;
+            cur->gid = sg;
+        }
+        iput(ip);
+        return r;
+    }
+    case 50:                                          /* ftruncate */
+        if (!(f = getf(a1))) return -EBADF;
+        if (f->type != FD_INODE || f->ip->type != T_FILE || !f->writable) return -EINVAL;
+        return itrunc_to(f->ip, a2);
+    case 51: {                                        /* truncate */
+        char path[MAXPATH];
+        if ((err = getpath(a1, path)) != 0) return err;
+        struct inode *ip = namei(path);
+        if (!ip) return -namei_err;
+        long r = ip->type != T_FILE ? -EISDIR : !permitted(ip, 2) ? -EACCES : itrunc_to(ip, a2);
+        iput(ip);
+        return r;
+    }
+    case 52: case 54: {                               /* utime(path, mtime), chmod by fd */
+        struct inode *ip;
+        if (num == 54) {
+            if (!(f = getf(a1)) || f->type != FD_INODE) return -EBADF;
+            ip = idup(f->ip);
+        } else {
+            char path[MAXPATH];
+            if ((err = getpath(a1, path)) != 0) return err;
+            ip = namei(path);
+            if (!ip) return -namei_err;
+        }
+        long r = 0;
+        if (cur->uid != 0 && cur->uid != ip->uid) r = -EPERM;
+        else if (num == 52) { ip->mtime = a2 >= 0 ? a2 : epoch(); iupdate(ip); }
+        else { ip->mode = a2 % 4096; iupdate(ip); }
+        iput(ip);
+        return r;
+    }
+    case 53:                                          /* futimens(fd, mtime) */
+        if (!(f = getf(a1)) || f->type != FD_INODE) return -EBADF;
+        if (cur->uid != 0 && cur->uid != f->ip->uid) return -EPERM;
+        f->ip->mtime = a2 >= 0 ? a2 : epoch();
+        iupdate(f->ip);
+        return 0;
+    case 30: return sys_link(a1, a2);
+    case 31: return sys_symlink(a1, a2);
+    case 32: return sys_readlink(a1, a2, a3);
+    case 33: {
+        char path[MAXPATH];
+        if ((err = getpath(a1, path)) != 0) return err;
+        struct inode *ip = namei_nofollow(path);
+        if (!ip) return -ENOENT;
+        long r = stat_inode(ip, a2);
+        iput(ip);
+        return r;
+    }
+    case 29: {
+        if (!(f = getf(a1))) return -EBADF;
+        if (f->type == FD_SOCKET) return sock_ioctl(f, a2, a3);
+        if (a2 == 21537) {                            /* FIONBIO */
+            long on;
+            if (copyin(cur, (char *)&on, a3, WORD) < 0) return -EFAULT;
+            f->nonblock = on != 0;
+            return 0;
+        }
+        struct tty *t = file_tty(f);
+        if (t) return tty_ioctl(t, f, a2, a3);
+        if (f->type == FD_INODE && f->ip->type == T_DEV && f->ip->major == DEV_PTM) return pty_ioctl(f, a2, a3);
+        return -ENOTTY;
+    }
+    }
+    return -ENOSYS;
+}
+
+/* mount(path, flags): remount the root read-only (flags 1) or
+ * read-write (0). There is one disk file system, on /. */
+long sys_mount(long pva, long flags)
+{
+    char path[MAXPATH];
+    int err = getpath(pva, path);
+    if (err) return err;
+    if (cur->uid != 0) return -EPERM;
+    struct inode *ip = namei(path);
+    if (!ip) return -namei_err;
+    long inum = ip->inum;
+    iput(ip);
+    if (inum != ROOTINO) return -EINVAL;
+    if (flags == 1) {
+        if (root_ro) return 0;
+        if (files_writing()) return -EBUSY;
+        root_ro = 1;
+        fs_setstate(1);
+        kprintf("trinix: / remounted read-only (clean)\n");
+    } else {
+        if (!root_ro) return 0;
+        root_ro = 0;
+        fs_setstate(0);
+        kprintf("trinix: / remounted read-write\n");
+    }
+    return 0;
+}

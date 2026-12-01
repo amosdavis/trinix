@@ -1,0 +1,216 @@
+/* The NIC queues frames under the gateway lock. Only the guest CPU
+ * copies frames to or from guest RAM. */
+#include "nic.h"
+#include "slirp.h"
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+#define RXQ     256               /* frames waiting for an armed buffer */
+#define MAXFD   1024
+#define MAXFWD  64
+
+struct Net {
+    void    *machine;
+    int    (*tx)(void *, uint64_t, uint8_t *, int);
+    int    (*rx)(void *, uint64_t, const uint8_t *, int);
+    void   (*notify)(void *);
+    int      ready[2];            /* a wake pair: NIC input wakes the RV64 WFI poll */
+    Slirp   *s;
+    pthread_mutex_t mu;
+    pthread_t thr;
+    int      stop, wake[2];       /* a wake pair: the gateway thread's poll */
+    uint64_t txaddr, rxaddr;
+    int      rxlen;
+    int      armed;
+    uint8_t (*q)[FRAME_MAX];
+    int      qlen[RXQ], qh, qn;
+    int      kick;                /* atomic: the guest CPU has something to look at */
+};
+
+static int fwd[2 * MAXFWD], nfwd;
+
+int nic_add_forward(int hostport, int guestport)
+{
+    if (nfwd >= MAXFWD || hostport < 0 || hostport > 65535 || guestport <= 0 || guestport > 65535) return 0;
+    fwd[2 * nfwd] = hostport;
+    fwd[2 * nfwd + 1] = guestport;
+    nfwd++;
+    return 1;
+}
+
+/* -N H:G, the same on both machines; 0 when it is not that */
+int nic_forward_arg(const char *arg)
+{
+    int hp, gp;
+    char c;
+    return sscanf(arg, "%d:%d%c", &hp, &gp, &c) == 2 && nic_add_forward(hp, gp);
+}
+
+/* the ports listened on, "HOST GUEST" a line, into $TRIVM_FORWARDS once
+ * all listen: with -N 0:G the host picks a free port, and a test reads
+ * it here instead of guessing one that may be taken by then */
+static void tell_forwards(void)
+{
+    char *path = getenv("TRIVM_FORWARDS"), tmp[1024];
+    if (!path || snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp) return;
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    for (int i = 0; i < nfwd; i++) fprintf(f, "%d %d\n", fwd[2 * i], fwd[2 * i + 1]);
+    if (fclose(f) == 0) host_rename(tmp, path);
+}
+
+static void kick(Net *n, int wake)
+{
+    if (__atomic_exchange_n(&n->kick, 1, __ATOMIC_SEQ_CST) || !wake) return;
+    if (n->notify) n->notify(n->machine);
+    else host_ping(n->ready[1]);
+}
+
+/* the gateway's output: a frame for the guest (under mu) */
+static void enqueue(void *ctx, const uint8_t *f, int len)
+{
+    Net *n = ctx;
+    if (n->qn >= RXQ || len > FRAME_MAX) return;        /* dropped */
+    int t = (n->qh + n->qn) % RXQ;
+    memcpy(n->q[t], f, (size_t)len);
+    n->qlen[t] = len;
+    n->qn++;
+    if (n->armed) kick(n, 1);
+}
+
+static void *gw_thread(void *arg)
+{
+    Net *n = arg;
+    struct pollfd pfd[MAXFD];
+    for (;;) {
+        int to;
+        pthread_mutex_lock(&n->mu);
+        if (n->stop) { pthread_mutex_unlock(&n->mu); return NULL; }
+        int k = slirp_fds(n->s, pfd + 1, MAXFD - 1, &to);
+        pthread_mutex_unlock(&n->mu);
+        pfd[0].fd = n->wake[0];
+        pfd[0].events = POLLIN;
+        pfd[0].revents = 0;
+        host_poll(pfd, k + 1, to);
+        if (pfd[0].revents) host_drain(n->wake[0]);
+        pthread_mutex_lock(&n->mu);
+        if (!n->stop) slirp_poll(n->s, pfd + 1, k);
+        pthread_mutex_unlock(&n->mu);
+    }
+}
+
+Net *nic_open(void *machine,
+              int (*tx)(void *, uint64_t, uint8_t *, int),
+              int (*rx)(void *, uint64_t, const uint8_t *, int),
+              void (*wake)(void *))
+{
+    Net *n = calloc(1, sizeof *n);
+    if (!n) return NULL;
+    n->machine = machine;
+    n->tx = tx;
+    n->rx = rx;
+    n->notify = wake;
+    if (pthread_mutex_init(&n->mu, NULL) != 0) goto free_n;
+    if (!host_pair(n->wake)) goto destroy_mu;
+    if (!wake && !host_pair(n->ready)) goto close_wake;
+    n->q = malloc(sizeof *n->q * RXQ);
+    if (!n->q) goto close_ready;
+    n->s = slirp_new(enqueue, n, fwd, nfwd);
+    if (n->s && pthread_create(&n->thr, NULL, gw_thread, n) == 0) { tell_forwards(); return n; }
+    if (n->s) slirp_free(n->s);
+    free(n->q);
+close_ready:
+    if (!wake) host_pair_close(n->ready);
+close_wake:
+    host_pair_close(n->wake);
+destroy_mu:
+    pthread_mutex_destroy(&n->mu);
+free_n:
+    free(n);
+    return NULL;
+}
+
+void nic_close(Net *n)
+{
+    if (!n) return;
+    pthread_mutex_lock(&n->mu);
+    n->stop = 1;
+    pthread_mutex_unlock(&n->mu);
+    host_ping(n->wake[1]);
+    pthread_join(n->thr, NULL);
+    slirp_free(n->s);
+    host_pair_close(n->wake);
+    if (!n->notify) host_pair_close(n->ready);
+    pthread_mutex_destroy(&n->mu);
+    free(n->q);
+    free(n);
+}
+
+int nic_fd(Net *n) { return n && !n->notify ? n->ready[0] : -1; }
+
+int nic_poll(Net *n)
+{
+    int got = 0;
+    if (!n || !__atomic_load_n(&n->kick, __ATOMIC_RELAXED)) return 0;
+    pthread_mutex_lock(&n->mu);
+    __atomic_store_n(&n->kick, 0, __ATOMIC_SEQ_CST);
+    if (!n->notify) host_drain(n->ready[0]);
+    while (n->armed && n->qn) {
+        const uint8_t *f = n->q[n->qh];
+        int len = n->qlen[n->qh];
+        n->qh = (n->qh + 1) % RXQ;
+        n->qn--;
+        if (n->rx(n->machine, n->rxaddr, f, len)) {
+            n->rxlen = len;
+            n->armed = 0;
+            got = 1;
+        }
+    }
+    pthread_mutex_unlock(&n->mu);
+    return got;
+}
+
+static void transmit(Net *n, uint64_t len)
+{
+    uint8_t f[FRAME_MAX];
+    if (len < 14 || len > FRAME_MAX || !n->tx(n->machine, n->txaddr, f, (int)len)) return;
+    if (slirp_input(n->s, f, (int)len)) host_ping(n->wake[1]);
+}
+
+uint64_t nic_read(Net *n, int reg)
+{
+    uint64_t v = 0;
+    if (!n) return 0;
+    pthread_mutex_lock(&n->mu);
+    switch (reg) {
+    case NIC_MACLO:  v = 0x123456; break;
+    case NIC_MACHI:  v = 0x5254; break;
+    case NIC_TXADDR: v = n->txaddr; break;
+    case NIC_RXADDR: v = n->rxaddr; break;
+    case NIC_RXLEN:  v = n->rxlen; break;
+    case NIC_STAT:   v = 1; break;
+    }
+    pthread_mutex_unlock(&n->mu);
+    return v;
+}
+
+void nic_write(Net *n, int reg, uint64_t v, int wake)
+{
+    if (!n) return;
+    pthread_mutex_lock(&n->mu);
+    switch (reg) {
+    case NIC_TXADDR: n->txaddr = v; break;
+    case NIC_TXLEN:  transmit(n, v); break;
+    case NIC_RXADDR: n->rxaddr = v; break;
+    case NIC_RXCTL:
+        if (v == 0) n->armed = 0;           /* the buffer is going away */
+        if (v != 1) break;
+        n->armed = 1;
+        n->rxlen = 0;
+        if (n->qn) kick(n, wake);
+        break;
+    }
+    pthread_mutex_unlock(&n->mu);
+}

@@ -1,0 +1,110 @@
+; fpu.tas - ternary floating point (S mode). Raw words are printed as
+; integers; the expected values were checked against an exact rational
+; model (see docs/ISA.md, "Floating point").
+        .text
+        .global _start
+        .extern puts, putn, putnl
+
+show:   PUSH  lr                ; print r1 and a newline
+        CALL  putn
+        CALL  putnl
+        POP   lr
+        RET
+
+shownz: MOVI  r1, -1              ; print the nz flag as -1, 0 or 1
+        B     lt, show          ; (before any ADDI: PUSH would set nz)
+        MOVI  r1, 0
+        B     eq, show
+        MOVI  r1, 1
+        J     show
+
+_start: MOVI  sp, 99999
+        MOVI  r1, 7
+        FCVTIF r5, r1           ; 7.0
+        MOVI  r1, 2
+        FCVTIF r6, r1           ; 2.0
+        FDIV  r7, r5, r6        ; 3.5
+        FCVTFI r1, r7           ; 3 (toward 0)
+        CALL  show
+        FMUL  r8, r7, r6        ; 7.0 exactly
+        FCVTFI r1, r8
+        CALL  show
+        FNEG  r8, r7
+        FCVTFI r1, r8           ; -3
+        CALL  show
+        MOVI  r1, 1
+        FCVTIF r9, r1
+        FDIV  r1, r9, r6        ; 1/2: a tie, nearest is Mmax x 3^-21
+        CALL  show
+        FSUB  r1, r5, r5        ; 0.0 is the zero word
+        CALL  show
+        FDIV  r1, r9, r1        ; 1/0 = +inf: E = 364, M = 1
+        MOV   r10, r1
+        CALL  show
+        FSUB  r1, r10, r10      ; inf - inf = NaN: E = 364, M = 0
+        MOV   r11, r1
+        CALL  show
+        FCMP  r11, r9           ; unordered: +1
+        CALL  shownz
+        FCMP  r9, r11
+        CALL  shownz
+        FCMP  r6, r5            ; 2 < 7
+        CALL  shownz
+        FCMP  r7, r7
+        CALL  shownz
+        FCVTFI r1, r10          ; +inf saturates
+        CALL  show
+        FCVTFI r1, r11          ; NaN -> 0
+        CALL  show
+        FSQRT r1, r6            ; sqrt 2 (float word)
+        CALL  show
+        ; ---- double ----
+        MOVI  r1, 1
+        DCVTID r10, r1          ; r10:r11 = 1
+        MOVI  r1, 7
+        DCVTID r12, r1          ; r12:r13 = 7
+        DDIV  r14, r10, r12     ; 1/7
+        DMUL  r14, r14, r12     ; (1/7)*7, overlapping rd and rs1
+        DCMP  r14, r10
+        CALL  shownz
+        MOV   r1, r14           ; raw words of 1.0: lo 0, hi 3^17
+        CALL  show
+        MOV   r1, r15
+        CALL  show
+        MOVI  r1, 2
+        DCVTID r16, r1
+        DSQRT r18, r16          ; sqrt 2 (double)
+        MOV   r1, r18
+        CALL  show
+        MOV   r1, r19
+        CALL  show
+        DMUL  r20, r18, r18     ; sqrt2^2 vs 2
+        DCMP  r20, r16
+        CALL  shownz
+        DCVTDF r1, r18          ; narrow: must equal FSQRT of 2.0
+        FSQRT r2, r6
+        CMP   r1, r2
+        CALL  shownz
+        FSQRT r2, r6            ; (calls clobber r1..r8)
+        DCVTFD r20, r2          ; widen and narrow again: same word
+        DCVTDF r3, r20
+        CMP   r3, r2
+        CALL  shownz
+        DADD  r11, r10, r12     ; rd pair overlaps rs1 hi and rs2 lo: 1 + 7
+        DCVTDI r1, r11
+        CALL  show
+        LI    r1, 3812798742493 ; largest word converts with rounding
+        DCVTID r20, r1
+        DCVTDI r1, r20          ; exact in 45 trits
+        CALL  show
+        LI    r1, 3812798742493
+        FCVTIF r2, r1
+        FCVTFI r1, r2           ; rounded to 21 trits
+        CALL  show
+        MOVI  r1, ok
+        CALL  puts
+        MOVI  r1, 0
+        HALT
+
+        .data
+ok:     .asciz "fpu ok\n"

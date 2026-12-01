@@ -1,0 +1,8 @@
+; halt.tas - a "kernel" that never comes up: it powers the machine off
+; with code 42 at once (suite rv64boot, the tries counter)
+        .text
+        .global _start
+_start: LI    t0, 0x100002D0        ; POWER (register 90)
+        LI    t1, 42
+        SD    t1, 0(t0)
+.Lhang: J     .Lhang

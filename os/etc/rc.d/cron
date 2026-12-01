@@ -1,0 +1,9 @@
+# System crontab (ports/sbase/cron.c).
+. /etc/rc.subr
+
+name=cron
+command=/bin/cron
+command_args=-n
+
+load_rc_config
+run_rc_command "$1"

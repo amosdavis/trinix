@@ -1,0 +1,43 @@
+# urlopen reads the body as it is asked for: read(n), readline(),
+# iteration over lines, chunked transfer encoding (sys.argv[1] is the
+# host's server, tests/ty/net/server.py)
+import sys
+import urllib.request
+
+base = sys.argv[1]
+r = urllib.request.urlopen(base + "/big.txt", timeout=60)
+print(r.status, r.getheader("Content-Type"), r.getheader("X-None", "none"))
+print(r.read(10), r.readline(), r.readline())
+n = 0
+last = b""
+for line in r:
+    n += 1
+    last = line
+print(n, last, r.read(), r.readline())
+r.close()
+
+# /stream sends a line, then the rest only after a request for /release:
+# a client that reads the whole body first would wait forever
+s = urllib.request.urlopen(base + "/stream")
+print(s.readline())
+print(urllib.request.urlopen(base + "/release").read())
+print(s.read())
+
+with urllib.request.urlopen(base + "/chunked") as c:
+    print(c.readline(), c.read(7), c.readline())
+    rest = c.read(4000)
+    print(len(rest), rest[:3], c.readline()[-5:])
+    print(c.read(), c.read())
+c2 = urllib.request.urlopen(base + "/chunked")
+lines: list[bytes] = []
+for ln in c2:
+    lines.append(ln[:12])
+print(lines)
+b = urllib.request.urlopen(base + "/bytes.bin", None, 30)
+total = b""
+while True:
+    chunk = b.read(100)
+    if not chunk:
+        break
+    total += chunk
+print(len(total), total[250:260])

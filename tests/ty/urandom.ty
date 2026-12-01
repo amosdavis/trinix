@@ -1,0 +1,15 @@
+"""os.urandom: bytes from the kernel's random generator (/dev/urandom)"""
+import os
+
+a = os.urandom(16)
+b = os.urandom(16)
+print(len(a), len(b), len(os.urandom(0)))
+ok = True
+for x in a + b:
+    if x < 0 or x > 255:
+        ok = False
+print(ok, a != b)
+seed = 0
+for x in os.urandom(4):
+    seed = seed * 256 + x
+print(0 <= seed < 4294967296)

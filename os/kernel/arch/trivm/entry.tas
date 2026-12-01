@@ -1,0 +1,129 @@
+; entry.tas - kernel entry, trap entry/exit and the few things C cannot do.
+; Trap frame layout (docs/OS.md): tf[i] = r_i at 3*i, EPC at 81, ESTAT at 84.
+        .text
+        .global _start, trap_entry, trap_return, wfi, halt_machine, cas, ap_entry, kstack_tops
+        .extern kmain, trap, smp_exit, ap_main
+
+_start: MOVI  r1, kstack_top        ; hart 0's stack; smp_start adds the others'
+        MOVI  r2, kstack_tops
+        STW   r1, 0(r2)
+        MOVI  sp, kstack_top
+        MOVI  fp, 0
+        MOVI  r1, trap_entry
+        STW   r1, -40(r0)           ; TVEC
+        CALL  kmain
+        MOVI  r1, 70
+        HALT
+
+; Every exception lands here with all 27 registers as the user left them.
+; Nothing here touches kernel data: other harts may be in the kernel.
+; SCRATCH1 holds this hart's trap frame (smp_exit sets it).
+trap_entry:
+        STW   r1, -45(r0)           ; SCRATCH0
+        LDW   r1, -46(r0)           ; SCRATCH1: the trap frame
+        STW   r2, 6(r1)
+        STW   r3, 9(r1)
+        STW   r4, 12(r1)
+        STW   r5, 15(r1)
+        STW   r6, 18(r1)
+        STW   r7, 21(r1)
+        STW   r8, 24(r1)
+        STW   r9, 27(r1)
+        STW   r10, 30(r1)
+        STW   r11, 33(r1)
+        STW   r12, 36(r1)
+        STW   r13, 39(r1)
+        STW   r14, 42(r1)
+        STW   r15, 45(r1)
+        STW   r16, 48(r1)
+        STW   r17, 51(r1)
+        STW   r18, 54(r1)
+        STW   r19, 57(r1)
+        STW   r20, 60(r1)
+        STW   r21, 63(r1)
+        STW   r22, 66(r1)
+        STW   r23, 69(r1)
+        STW   r24, 72(r1)
+        STW   r25, 75(r1)
+        STW   r26, 78(r1)
+        LDW   r2, -45(r0)
+        STW   r2, 3(r1)
+        LDW   r2, -41(r0)           ; EPC
+        STW   r2, 81(r1)
+        LDW   r2, -44(r0)           ; ESTAT
+        STW   r2, 84(r1)
+        LDW   r2, -52(r0)           ; HARTID: its own kernel stack
+        MULI  r2, r2, 3
+        MOVI  sp, kstack_tops
+        ADD   sp, sp, r2
+        LDW   sp, 0(sp)
+        MOVI  fp, 0
+        CALL  trap
+; Resume the hart's process: smp_exit drops the lock and returns the
+; trap frame (curtf may have changed in trap()).
+trap_return:
+        CALL  smp_exit
+        LDW   r2, 81(r1)
+        STW   r2, -41(r0)
+        LDW   r2, 84(r1)
+        STW   r2, -44(r0)
+        LDW   r26, 78(r1)
+        LDW   r25, 75(r1)
+        LDW   r24, 72(r1)
+        LDW   r23, 69(r1)
+        LDW   r22, 66(r1)
+        LDW   r21, 63(r1)
+        LDW   r20, 60(r1)
+        LDW   r19, 57(r1)
+        LDW   r18, 54(r1)
+        LDW   r17, 51(r1)
+        LDW   r16, 48(r1)
+        LDW   r15, 45(r1)
+        LDW   r14, 42(r1)
+        LDW   r13, 39(r1)
+        LDW   r12, 36(r1)
+        LDW   r11, 33(r1)
+        LDW   r10, 30(r1)
+        LDW   r9, 27(r1)
+        LDW   r8, 24(r1)
+        LDW   r7, 21(r1)
+        LDW   r6, 18(r1)
+        LDW   r5, 15(r1)
+        LDW   r4, 12(r1)
+        LDW   r3, 9(r1)
+        LDW   r2, 6(r1)
+        LDW   r1, 3(r1)
+        RFE
+
+wfi:    WFI
+        RET
+
+; cas(p, old, new): the old value of *p; *p = new if it was old
+cas:    LDW   r2, 0(sp)
+        LDW   r1, 3(sp)
+        LDW   r3, 6(sp)
+        CAS   r1, r2, r3
+        RET
+
+; a hart started by smp_start (HART_START): its stack and TVEC, then C
+ap_entry:
+        LDW   r2, -52(r0)           ; HARTID
+        MULI  r2, r2, 3
+        MOVI  sp, kstack_tops
+        ADD   sp, sp, r2
+        LDW   sp, 0(sp)
+        MOVI  fp, 0
+        MOVI  r1, trap_entry
+        STW   r1, -40(r0)           ; TVEC is per hart
+        CALL  ap_main
+        J     trap_return
+
+halt_machine:
+        LDW   r1, 0(sp)
+        HALT
+
+        .bss
+kstack: .zero 34992                 ; hart 0: 16 pages (the others: frames)
+kstack_top:
+        .data
+kstack_tops: .zero 24               ; top of each hart's kernel stack (NCPU = 8)

@@ -1,0 +1,6 @@
+# error: argument 1 of f(): expected int, got str
+def f(a: int) -> int:
+    return a
+
+
+print(f("x"))

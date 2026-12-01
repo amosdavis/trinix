@@ -1,0 +1,10 @@
+; fpu.tas - libm functions that are single FPU instructions.
+        .text
+        .global sqrt, sqrtf
+sqrt:   LDW   r3, 0(sp)         ; double argument: lo, hi
+        LDW   r4, 3(sp)
+        DSQRT r1, r3            ; result in r1:r2
+        RET
+sqrtf:  LDW   r1, 0(sp)
+        FSQRT r1, r1
+        RET

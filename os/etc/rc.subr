@@ -1,0 +1,129 @@
+# /etc/rc.subr - what the scripts in /etc/rc.d share (docs/OS.md
+# "Services"). A script sets name, command and command_args (and, if
+# it needs them, start_precmd, start_postcmd and pidfile), then
+#     . /etc/rc.subr
+#     load_rc_config
+#     run_rc_command "$1"
+# ${name}_enable in rc.conf decides whether "start" starts it (onestart
+# starts it anyway); ${name}_flags are added to command_args. The
+# program runs in the foreground of a background job: its pid goes to
+# /var/run/NAME.pid, its output to /var/log/NAME.log.
+
+load_rc_config()
+{
+    . /etc/defaults/rc.conf
+    if [ -r /etc/rc.conf ]; then
+        . /etc/rc.conf
+    fi
+}
+
+# checkyesno VAR: VAR holds YES (or yes, true, on, 1)
+checkyesno()
+{
+    eval _v=\$$1
+    case "$_v" in
+    [Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) return 0 ;;
+    esac
+    return 1
+}
+
+# the pid of the running service, or false
+rc_pid()
+{
+    _pid=
+    if [ -r "$pidfile" ]; then
+        read _pid < "$pidfile"
+    fi
+    if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+        echo "$_pid"
+        return 0
+    fi
+    return 1
+}
+
+rc_start()
+{
+    if _p=$(rc_pid); then
+        echo "$name is already running as pid $_p."
+        return 1
+    fi
+    if [ -n "$start_precmd" ]; then
+        $start_precmd || return 1
+    fi
+    mkdir -p /var/run /var/log
+    eval _flags=\$${name}_flags
+    $command $command_args $_flags >> /var/log/$name.log 2>&1 &
+    _started=$!
+    echo "$_started" > "$pidfile"
+    if [ -n "$start_postcmd" ] && ! $start_postcmd "$_started"; then
+        kill "$_started" 2>/dev/null
+        rm -f "$pidfile"
+        echo "$name failed to start." >&2
+        return 1
+    fi
+    echo "Starting $name."
+}
+
+# stop: SIGTERM, up to 5 seconds, then SIGKILL; quiet when it is not
+# running and $1 is "quiet" (the shutdown)
+rc_stop()
+{
+    if ! _p=$(rc_pid); then
+        rm -f "$pidfile"
+        if [ "$1" != quiet ]; then
+            echo "$name is not running."
+            return 1
+        fi
+        return 0
+    fi
+    echo "Stopping $name."
+    kill "$_p"
+    _i=0
+    while kill -0 "$_p" 2>/dev/null; do
+        if [ $_i -ge 5 ]; then
+            kill -9 "$_p" 2>/dev/null
+            break
+        fi
+        sleep 1
+        _i=$((_i + 1))
+    done
+    rm -f "$pidfile"
+    return 0
+}
+
+run_rc_command()
+{
+    rcvar=${name}_enable
+    if [ -z "$pidfile" ]; then
+        pidfile=/var/run/$name.pid
+    fi
+    case "$1" in
+    start)
+        checkyesno $rcvar || return 0
+        rc_start ;;
+    onestart|forcestart)
+        rc_start ;;
+    stop|onestop)
+        rc_stop ;;
+    faststop)
+        rc_stop quiet ;;
+    restart)
+        rc_stop quiet
+        rc_start ;;
+    status)
+        if _p=$(rc_pid); then
+            echo "$name is running as pid $_p."
+        else
+            echo "$name is not running."
+            return 1
+        fi ;;
+    enabled)
+        checkyesno $rcvar ;;
+    rcvar)
+        eval _v=\$$rcvar
+        echo "$rcvar=\"$_v\"" ;;
+    *)
+        echo "usage: service $name start|stop|restart|status|onestart|enabled|rcvar" >&2
+        return 2 ;;
+    esac
+}

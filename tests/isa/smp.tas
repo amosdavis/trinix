@@ -1,0 +1,85 @@
+; smp.tas - four harts: HARTID/NHARTS, HART_START, CAS and IPI.
+; Each hart adds 1 to a shared counter N times with a CAS loop; the
+; total must be exact. Then hart 0 sends hart 1 an IPI.
+        .text
+        .global _start
+        .extern puts, putn, putnl
+        .equ  N, 20000
+
+_start: LDW   r1, -53(r0)           ; NHARTS
+        CMPI  r1, 4
+        B     lt, few
+        MOVI  r1, ap
+        STW   r1, -55(r0)           ; HART_PC
+        MOVI  r1, 1
+        STW   r1, -56(r0)           ; HART_START 1, 2, 3
+        MOVI  r1, 2
+        STW   r1, -56(r0)
+        MOVI  r1, 3
+        STW   r1, -56(r0)
+        CALL  work
+w_all:  MOVI  r5, done              ; wait for the four
+        LDW   r1, 0(r5)
+        CMPI  r1, 4
+        B     ne, w_all
+        MOVI  r1, m_cnt
+        CALL  puts
+        MOVI  r5, counter
+        LDW   r1, 0(r5)
+        CALL  putn
+        CALL  putnl
+        MOVI  r1, 1
+        STW   r1, -54(r0)           ; IPI to hart 1
+w_ipi:  MOVI  r5, ipiseen
+        LDW   r1, 0(r5)
+        CMPI  r1, 0
+        B     eq, w_ipi
+        MOVI  r1, m_ipi
+        CALL  puts
+        MOVI  r1, 0
+        HALT
+few:    MOVI  r1, m_few
+        CALL  puts
+        MOVI  r1, 1
+        HALT
+
+; the other harts
+ap:     CALL  work
+        LDW   r1, -52(r0)           ; HARTID
+        CMPI  r1, 1
+        B     ne, idle
+ap_w:   WFI                         ; hart 1 waits for the IPI (ie = 0: just wakes)
+        LDW   r1, -21(r0)           ; IPEND
+        CMPI  r1, 3
+        B     ne, ap_w
+        STW   r1, -22(r0)           ; IACK
+        MOVI  r5, ipiseen
+        MOVI  r1, 1
+        STW   r1, 0(r5)
+idle:   WFI
+        J     idle
+
+; counter += 1, N times; then done += 1; uses r1, r2, r4, r5 only
+work:   MOVI  r4, N
+w_lp:   MOVI  r5, counter
+w_cas:  LDW   r1, 0(r5)
+        ADDI  r2, r1, 1
+        CAS   r1, r5, r2            ; stored when word [r5] was still r1
+        B     ne, w_cas
+        ADDI  r4, r4, -1
+        CMPI  r4, 0
+        B     gt, w_lp
+        MOVI  r5, done
+d_cas:  LDW   r1, 0(r5)
+        ADDI  r2, r1, 1
+        CAS   r1, r5, r2
+        B     ne, d_cas
+        RET
+
+        .data
+counter: .word 0
+done:   .word 0
+ipiseen: .word 0
+m_cnt:  .tryte 99, 111, 117, 110, 116, 101, 114, 32, 0
+m_ipi:  .tryte 105, 112, 105, 32, 111, 107, 10, 0
+m_few:  .tryte 110, 101, 101, 100, 32, 52, 32, 104, 97, 114, 116, 115, 10, 0

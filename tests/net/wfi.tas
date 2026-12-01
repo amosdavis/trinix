@@ -1,0 +1,6 @@
+; wfi.tas - WFI for tests/net/guest.c (S mode, IRQs off: it returns
+; once an IRQ is pending, without taking it).
+        .text
+        .global wfi
+wfi:    WFI
+        RET

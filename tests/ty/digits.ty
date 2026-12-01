@@ -1,0 +1,49 @@
+"""digits.ty - the ternary digits network (nn/) in Tryton, through libtnn.
+
+Classifies the first N test images and compares every logit with the
+host's (nn/train_digits.py wrote them into the test set), as the C tool
+`tnn` does. The first images also go through the layers written out
+here, which must give what forward() gives."""
+from tnn import *
+
+N = 200
+
+
+def layers(m: Model, x: list[int]) -> list[int]:
+    for i in range(m.nlayers):
+        x = dense(m, i, planes(x, m.planes))
+        if i < m.nlayers - 1:
+            x = requant(x, m.levels)
+    return x
+
+
+m = load("/var/db/nn/digits.tnn")
+lines = open("/var/db/nn/digits-test.txt").read().split("\n")
+head = lines[0].split()
+assert head[0] == "TNNTEST" and int(head[2]) == shape(m, 0)[1], "not a test set for this model"
+n = min(N, int(head[1]))
+right = 0
+same = 0
+loop = 0
+for i in range(n):
+    info = lines[1 + 2 * i].split()
+    label = int(info[0])
+    host: list[int] = []
+    for w in info[2:]:
+        host.append(int(w))
+    x: list[int] = []
+    for c in lines[2 + 2 * i]:
+        x.append(ord(c) - ord("0"))
+    logits = forward(m, x)
+    pred = argmax(logits)
+    if pred == label:
+        right += 1
+    if logits == host and pred == int(info[1]):
+        same += 1
+    if i < 3 and layers(m, x) == logits:
+        loop += 1
+    if i < 3:
+        print(f"image {i}: label {label}, says {pred}, logits {logits}")
+print(f"{m.name}: {n} images, accuracy {right * 100 // n}.{right * 1000 // n % 10}% ({right} right)")
+print(f"logits equal to the host's: {same}/{n}")
+print(f"layers written out equal forward(): {loop}/{min(n, 3)}")

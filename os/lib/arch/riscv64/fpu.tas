@@ -1,0 +1,24 @@
+; fpu.tas - riscv64: the libm functions that are one F or D instruction
+; (the rest of libm is C: math.c, mathexp.c, mathtrig.c). Arguments and
+; results are bit patterns in integer registers (the lp64 ABI,
+; docs/TOOLCHAIN-RV64.md §3.2). Both round as IEEE says, to nearest.
+        .text
+        .global sqrt, sqrtf, fma
+
+sqrt:   FMV.D.X  ft0, a0
+        FSQRT.D  ft0, ft0
+        FMV.X.D  a0, ft0
+        RET
+
+sqrtf:  FMV.W.X  ft0, a0
+        FSQRT.S  ft0, ft0
+        FMV.X.W  a0, ft0
+        RET
+
+; fma(a, b, c) = a * b + c, rounded once
+fma:    FMV.D.X  ft0, a0
+        FMV.D.X  ft1, a1
+        FMV.D.X  ft2, a2
+        FMADD.D  ft0, ft0, ft1, ft2
+        FMV.X.D  a0, ft0
+        RET

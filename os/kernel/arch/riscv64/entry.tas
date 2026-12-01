@@ -1,0 +1,401 @@
+; entry.tas - riscv64: the start (in S mode under the SBI firmware, or
+; in M mode when the emulator loads the kernel itself), trap entry and
+; exit, a started hart's entry, and the few things C cannot do (CSRs,
+; LR/SC, WFI, ECALL). docs/ARCH-PORT.md "The RV64 boot path" and "SBI".
+;
+; Harts: each has a struct in rv_harts[] (its kernel stack top, its id).
+; While a hart runs user code, its trap frame's x0 slot (never saved:
+; x0 is 0) holds the address of that struct (mtrap.c's rv_set_frame),
+; so trap_entry finds its stack and id before it touches any other
+; kernel data; in the kernel tp holds the hart id (arch_hartid).
+;
+; Trap frame (struct proc's tf[], machine.h TF_*): x0..x31 at 8 * i,
+; sepc at 256, sstatus at 264, fcsr at 272, f0..f31 at 280 + 8 * i.
+;
+; Floating point (docs/OS.md "Floating point"): a process runs with
+; sstatus.FS on. The entry saves f0..f31 and fcsr only when FS is Dirty
+; (the process wrote an f register or fcsr since they were loaded) and
+; records FS Clean in the frame; the kernel then runs with FS Off, so
+; it never touches the f registers. The exit loads them from the frame
+; unless they are already the frame's (rv_fp_owner: the frame whose
+; values the hart holds, one per hart; a hart that takes a frame's
+; values clears every other hart's claim on it; mtrap.c clears it when
+; it rewrites a frame).
+        .text
+        .global _start, trap_entry, trap_return, wfi, cas, rv_sfence, rv_set_sscratch
+        .global rv_csr_satp, rv_set_satp, rv_time, rv_set_stimecmp, rv_scause, rv_stval, rv_sepc, rv_sip
+        .global rv_bootinfo, rv_kroot, rv_kl1, rv_harts, rv_fp_owner, rv_tp, rv_clear_ssip, rv_sbi, ap_entry, rv_fence_i
+        .extern kmain, trap, smp_exit, rv_vm_init, rv_vm_ap, rv_kfault, ap_main
+
+; The first word jumps over the second, KERNEL_SMODE ("SBIS",
+; <sys/boot.h>): the firmware sees it and starts the kernel in S mode
+; with a2 = SBI_HANDOFF, a0 = 0 and a1 = struct bootinfo.
+_start: J     .Lboot
+        .byte 83, 73, 66, 83        ; KERNEL_SMODE, little-endian
+.Lboot: LA    sp, kstack_top
+        LA    t0, rv_bootinfo
+        SD    a1, 0(t0)
+        LI    t0, 5456457           ; SBI_HANDOFF: S mode already, under the firmware
+        BEQ   a2, t0, .Lsbi
+; The emulator started the kernel itself in M mode (every hart, a0 = the
+; hart): no firmware, so one hart; the others sleep here for good.
+; Delegate every exception the kernel handles and the supervisor
+; interrupts to S mode, let S read time and use stimecmp (Sstc), and
+; MRET into S mode. mtvec stays 0: an exception in M mode stops the
+; emulator with a message.
+        BNEZ  a0, .Lmpark
+        LI    t0, 45567             ; medeleg: causes 0-8, 12, 13, 15
+        CSRW  medeleg, t0
+        LI    t0, 546               ; mideleg: SSI, STI, SEI
+        CSRW  mideleg, t0
+        LI    t0, 1
+        SLLI  t0, t0, 63
+        CSRS  778, t0               ; menvcfg.STCE: the S-mode timer
+        LI    t0, 7
+        CSRW  mcounteren, t0        ; cycle, time, instret for S
+        LI    t0, 2048
+        CSRS  mstatus, t0           ; MPP = S
+        LA    t0, s_start
+        CSRW  mepc, t0
+        MRET
+.Lmpark: LI   t0, 8                 ; mie: MSIE, so the emulator lets the WFI sleep
+        CSRW  mie, t0
+.Lmwait: WFI
+        J     .Lmwait
+.Lsbi:  LA    t0, rv_sbi_present
+        LI    t1, 1
+        SD    t1, 0(t0)
+
+; S mode, paging off, hart 0: its struct in rv_harts[0], the trap
+; vector, the timer, device and IPI interrupts enabled in sie
+; (sstatus.SIE stays 0: the kernel is not interrupted; WFI still wakes
+; and the IRQs are polled, as on trivm), then Sv39.
+s_start:
+        LA    t0, rv_harts
+        LA    t1, kstack_top
+        SD    t1, 0(t0)
+        SD    zero, 8(t0)
+        LI    tp, 0
+        LI    t0, 7
+        CSRW  scounteren, t0        ; cycle, time, instret for U
+        LA    t0, trap_entry
+        CSRW  stvec, t0
+        LI    t0, 546               ; sie: SSIE (IPIs), STIE, SEIE
+        CSRW  sie, t0
+        CALL  rv_vm_init
+        LI    s0, 0
+        CALL  kmain
+        LI    a0, 70
+        LI    t0, 268436176         ; POWER (0x100002D0)
+        SD    a0, 0(t0)
+.Lhang: J     .Lhang
+
+; A hart the kernel started with SBI hart_start (mtrap.c): S mode,
+; paging off, a0 = the hart, a1 = its struct in rv_harts[] (the stack
+; top smp_start gave it). Then the kernel's page table, ap_main, and
+; the process it chose.
+ap_entry:
+        LD    sp, 0(a1)
+        MV    tp, a0
+        LI    s0, 0
+        LI    t0, 7
+        CSRW  scounteren, t0
+        LA    t0, trap_entry
+        CSRW  stvec, t0
+        LI    t0, 546               ; sie: SSIE, STIE, SEIE
+        CSRW  sie, t0
+        CALL  rv_vm_ap
+        CALL  ap_main               ; takes the lock, picks a process
+        J     trap_return           ; and into it, as after a trap
+
+; fp_claim (JAL t0): the frame in t4 is the one whose f registers this
+; hart (tp) holds; no other hart's claim on it stays. Uses t1..t3.
+fp_claim:
+        LA    t1, rv_fp_owner
+        LI    t2, 8                 ; NCPU
+.Lfpc:  LD    t3, 0(t1)
+        BNE   t3, t4, .Lfpn
+        SD    zero, 0(t1)
+.Lfpn:  ADDI  t1, t1, 8
+        ADDI  t2, t2, -1
+        BNEZ  t2, .Lfpc
+        LA    t1, rv_fp_owner
+        SLLI  t2, tp, 3
+        ADD   t1, t1, t2
+        SD    t4, 0(t1)
+        JR    t0
+
+; Every trap from user mode lands here; sscratch holds the trap frame
+; (smp_exit sets it). An ECALL's sepc is moved past it, so a finished
+; system call goes on after it and a blocked one steps back (machine.h).
+trap_entry:
+        CSRRW t6, sscratch, t6      ; t6 = the frame, sscratch = the user's t6
+        SD    ra, 8(t6)
+        SD    sp, 16(t6)
+        SD    gp, 24(t6)
+        SD    tp, 32(t6)
+        SD    t0, 40(t6)
+        SD    t1, 48(t6)
+        SD    t2, 56(t6)
+        SD    s0, 64(t6)
+        SD    s1, 72(t6)
+        SD    a0, 80(t6)
+        SD    a1, 88(t6)
+        SD    a2, 96(t6)
+        SD    a3, 104(t6)
+        SD    a4, 112(t6)
+        SD    a5, 120(t6)
+        SD    a6, 128(t6)
+        SD    a7, 136(t6)
+        SD    s2, 144(t6)
+        SD    s3, 152(t6)
+        SD    s4, 160(t6)
+        SD    s5, 168(t6)
+        SD    s6, 176(t6)
+        SD    s7, 184(t6)
+        SD    s8, 192(t6)
+        SD    s9, 200(t6)
+        SD    s10, 208(t6)
+        SD    s11, 216(t6)
+        SD    t3, 224(t6)
+        SD    t4, 232(t6)
+        SD    t5, 240(t6)
+        CSRR  t5, sscratch
+        SD    t5, 248(t6)           ; the user's t6
+        CSRW  sscratch, t6          ; the frame again, for the next trap
+        LD    t5, 0(t6)             ; this hart's struct (rv_set_frame)
+        LD    sp, 0(t5)             ; its kernel stack
+        LD    tp, 8(t5)             ; its id
+        MV    t4, t6                ; the hart's f registers are this frame's
+        JAL   t0, fp_claim
+        CSRR  t0, sstatus
+        SD    t0, 264(t6)
+        SRLI  t1, t0, 13
+        ANDI  t1, t1, 3
+        LI    t2, 3                 ; FS Dirty: save them
+        BNE   t1, t2, .Lfpsaved
+        FSD   f0, 280(t6)
+        FSD   f1, 288(t6)
+        FSD   f2, 296(t6)
+        FSD   f3, 304(t6)
+        FSD   f4, 312(t6)
+        FSD   f5, 320(t6)
+        FSD   f6, 328(t6)
+        FSD   f7, 336(t6)
+        FSD   f8, 344(t6)
+        FSD   f9, 352(t6)
+        FSD   f10, 360(t6)
+        FSD   f11, 368(t6)
+        FSD   f12, 376(t6)
+        FSD   f13, 384(t6)
+        FSD   f14, 392(t6)
+        FSD   f15, 400(t6)
+        FSD   f16, 408(t6)
+        FSD   f17, 416(t6)
+        FSD   f18, 424(t6)
+        FSD   f19, 432(t6)
+        FSD   f20, 440(t6)
+        FSD   f21, 448(t6)
+        FSD   f22, 456(t6)
+        FSD   f23, 464(t6)
+        FSD   f24, 472(t6)
+        FSD   f25, 480(t6)
+        FSD   f26, 488(t6)
+        FSD   f27, 496(t6)
+        FSD   f28, 504(t6)
+        FSD   f29, 512(t6)
+        FSD   f30, 520(t6)
+        FSD   f31, 528(t6)
+        FRCSR t1
+        SD    t1, 272(t6)
+        LI    t1, 8192              ; FS Dirty -> Clean, and SD (bit 63) off
+        SUB   t0, t0, t1
+        SLLI  t0, t0, 1
+        SRLI  t0, t0, 1
+        SD    t0, 264(t6)
+.Lfpsaved:
+        LI    t1, 24576             ; the kernel runs with FS Off
+        CSRC  sstatus, t1
+        LI    s0, 0
+        ANDI  t0, t0, 256           ; SPP: the trap came from S mode
+        BNEZ  t0, .Lkfault
+        CSRR  t5, sepc
+        CSRR  t4, scause
+        LI    t3, 8                 ; ECALL from U mode
+        BNE   t4, t3, .Lpc
+        ADDI  t5, t5, 4
+.Lpc:   SD    t5, 256(t6)
+        CALL  trap
+; Resume the hart's process: smp_exit returns the trap frame (curtf may
+; have changed in trap()).
+trap_return:
+        CALL  smp_exit
+        LD    t0, 256(a0)
+        CSRW  sepc, t0
+        LD    t0, 264(a0)
+        SRLI  t1, t0, 13            ; FS Off: no f registers to load
+        ANDI  t1, t1, 3
+        BEQZ  t1, .Lfpready
+        LA    t2, rv_fp_owner
+        SLLI  t3, tp, 3
+        ADD   t2, t2, t3
+        LD    t3, 0(t2)
+        BEQ   t3, a0, .Lfpready     ; the hart holds them already
+        MV    t4, a0
+        MV    t5, t0
+        JAL   t0, fp_claim
+        MV    t0, t5
+        LI    t1, 24576             ; FS on for the loads
+        CSRS  sstatus, t1
+        FLD   f0, 280(a0)
+        FLD   f1, 288(a0)
+        FLD   f2, 296(a0)
+        FLD   f3, 304(a0)
+        FLD   f4, 312(a0)
+        FLD   f5, 320(a0)
+        FLD   f6, 328(a0)
+        FLD   f7, 336(a0)
+        FLD   f8, 344(a0)
+        FLD   f9, 352(a0)
+        FLD   f10, 360(a0)
+        FLD   f11, 368(a0)
+        FLD   f12, 376(a0)
+        FLD   f13, 384(a0)
+        FLD   f14, 392(a0)
+        FLD   f15, 400(a0)
+        FLD   f16, 408(a0)
+        FLD   f17, 416(a0)
+        FLD   f18, 424(a0)
+        FLD   f19, 432(a0)
+        FLD   f20, 440(a0)
+        FLD   f21, 448(a0)
+        FLD   f22, 456(a0)
+        FLD   f23, 464(a0)
+        FLD   f24, 472(a0)
+        FLD   f25, 480(a0)
+        FLD   f26, 488(a0)
+        FLD   f27, 496(a0)
+        FLD   f28, 504(a0)
+        FLD   f29, 512(a0)
+        FLD   f30, 520(a0)
+        FLD   f31, 528(a0)
+        LD    t1, 272(a0)
+        FSCSR t1
+.Lfpready:
+        CSRW  sstatus, t0           ; the frame's FS (Initial or Clean), not the loads' Dirty
+        LD    ra, 8(a0)
+        LD    sp, 16(a0)
+        LD    gp, 24(a0)
+        LD    tp, 32(a0)
+        LD    t0, 40(a0)
+        LD    t1, 48(a0)
+        LD    t2, 56(a0)
+        LD    s0, 64(a0)
+        LD    s1, 72(a0)
+        LD    a1, 88(a0)
+        LD    a2, 96(a0)
+        LD    a3, 104(a0)
+        LD    a4, 112(a0)
+        LD    a5, 120(a0)
+        LD    a6, 128(a0)
+        LD    a7, 136(a0)
+        LD    s2, 144(a0)
+        LD    s3, 152(a0)
+        LD    s4, 160(a0)
+        LD    s5, 168(a0)
+        LD    s6, 176(a0)
+        LD    s7, 184(a0)
+        LD    s8, 192(a0)
+        LD    s9, 200(a0)
+        LD    s10, 208(a0)
+        LD    s11, 216(a0)
+        LD    t3, 224(a0)
+        LD    t4, 232(a0)
+        LD    t5, 240(a0)
+        LD    t6, 248(a0)
+        LD    a0, 80(a0)
+        SRET
+; the kernel itself trapped (a bug): mtrap.c reports it and stops
+.Lkfault:
+        CALL  rv_kfault
+.Lkhang: J    .Lkhang
+
+wfi:    WFI
+        RET
+
+; cas(p, old, new): the old value of *p; *p = new if it was old. Fully
+; ordered (.AQRL): the lock word's CAS orders what the lock protects
+cas:    LR.D.AQRL t0, (a0)
+        BNE   t0, a1, .Lcasdone
+        SC.D.AQRL t1, a2, (a0)
+        BNEZ  t1, cas
+.Lcasdone:
+        MV    a0, t0
+        RET
+
+rv_sfence:
+        SFENCE.VMA zero, zero
+        RET
+rv_set_sscratch:
+        CSRW  sscratch, a0
+        RET
+rv_csr_satp:
+        CSRR  a0, satp
+        RET
+rv_set_satp:
+        CSRW  satp, a0
+        SFENCE.VMA zero, zero
+        RET
+rv_time:
+        CSRR  a0, time
+        RET
+rv_set_stimecmp:
+        CSRW  333, a0               ; stimecmp (Sstc)
+        RET
+rv_scause:
+        CSRR  a0, scause
+        RET
+rv_stval:
+        CSRR  a0, stval
+        RET
+rv_sepc:
+        CSRR  a0, sepc
+        RET
+rv_sip:
+        CSRR  a0, sip
+        RET
+rv_fence_i:                         ; code just written (a module) is what the hart fetches
+        FENCE.I
+        RET
+rv_tp:                              ; the hart's id, in the kernel
+        MV    a0, tp
+        RET
+rv_clear_ssip:                      ; an IPI taken
+        LI    t0, 2
+        CSRC  sip, t0
+        RET
+; rv_sbi(ext, fid, a0, a1, a2): an SBI call; the error (0 ok), its value
+; in rv_sbi_value
+rv_sbi: MV    a7, a0
+        MV    a6, a1
+        MV    a0, a2
+        MV    a1, a3
+        MV    a2, a4
+        ECALL
+        LA    t0, rv_sbi_value
+        SD    a1, 0(t0)
+        RET
+
+        .data
+        .global rv_sbi_present, rv_sbi_value
+rv_bootinfo: .dword 0               ; where the emulator left struct bootinfo
+rv_sbi_present: .dword 0            ; 1: started by the SBI firmware
+rv_sbi_value: .dword 0
+rv_harts: .zero 128                 ; NCPU x { kernel stack top, hart id }
+rv_fp_owner: .zero 64               ; NCPU: the frame whose f registers the hart holds
+        .bss
+        .align 4096
+rv_kroot: .zero 4096                ; the kernel's own Sv39 root table (pmap.c)
+rv_kl1:   .zero 4096                ; and its table for the low gigabyte
+kstack: .zero 65536                 ; the kernel stack (KSTACK_PAGES = 16)
+kstack_top:

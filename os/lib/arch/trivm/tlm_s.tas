@@ -1,0 +1,276 @@
+; tlm_s.tas - the matrix-vector kernels of libtnn's language models
+; (os/lib/tlm.c) by hand: trc's code for the same loops needs about 21
+; instructions per weight word; these take 15.5 and 13.25.
+; The activations are 5 trit planes, interleaved: word c of plane j at
+; pl[5c + j]. Arguments at 0(sp), 3(sp), ... on entry; r9..r14 and
+; r16..r23 are saved and restored.
+        .text
+        .global tlm_mv5, tlm_head45
+
+; void tlm_mv5(long *w, long rows, long nw, long *pl, long *acc)
+; acc[r] = sum_j 3^j sum_c TDOT(w[r][c], plane j word c); two rows at a
+; time share the plane loads (5 loads, 10 TDOTs per word pair)
+tlm_mv5:
+        ADDI  sp, sp, -42
+        STW   r9, 0(sp)
+        STW   r10, 3(sp)
+        STW   r11, 6(sp)
+        STW   r12, 9(sp)
+        STW   r13, 12(sp)
+        STW   r14, 15(sp)
+        STW   r16, 18(sp)
+        STW   r17, 21(sp)
+        STW   r18, 24(sp)
+        STW   r19, 27(sp)
+        STW   r20, 30(sp)
+        STW   r21, 33(sp)
+        STW   r22, 36(sp)
+        STW   r23, 39(sp)
+        LDW   r20, 42(sp)       ; w: row 0 of the pair
+        LDW   r21, 45(sp)       ; rows left
+        LDW   r22, 48(sp)       ; nw (also the index of row 1: LDWX)
+        LDW   r15, 51(sp)       ; pl
+        LDW   r23, 54(sp)       ; acc
+.Lmp:   CMPI  r21, 2
+        B     lt, .Lm1
+        MOV   r2, r20
+        MOV   r4, r15
+        MULI  r3, r22, 3
+        ADD   r3, r3, r20       ; the end of row 0
+        MOVI  r9, 0
+        MOVI  r10, 0
+        MOVI  r11, 0
+        MOVI  r12, 0
+        MOVI  r13, 0
+        MOVI  r14, 0
+        MOVI  r16, 0
+        MOVI  r17, 0
+        MOVI  r18, 0
+        MOVI  r19, 0
+.Lmi:   LDW   r5, 0(r2)         ; row 0
+        LDWX  r6, r2, r22, 0    ; row 1
+        LDW   r7, 0(r4)
+        TDOT  r1, r5, r7
+        ADD   r9, r9, r1
+        TDOT  r1, r6, r7
+        ADD   r14, r14, r1
+        LDW   r7, 3(r4)
+        TDOT  r1, r5, r7
+        ADD   r10, r10, r1
+        TDOT  r1, r6, r7
+        ADD   r16, r16, r1
+        LDW   r7, 6(r4)
+        TDOT  r1, r5, r7
+        ADD   r11, r11, r1
+        TDOT  r1, r6, r7
+        ADD   r17, r17, r1
+        LDW   r7, 9(r4)
+        TDOT  r1, r5, r7
+        ADD   r12, r12, r1
+        TDOT  r1, r6, r7
+        ADD   r18, r18, r1
+        LDW   r7, 12(r4)
+        TDOT  r1, r5, r7
+        ADD   r13, r13, r1
+        TDOT  r1, r6, r7
+        ADD   r19, r19, r1
+        ADDI  r2, r2, 3
+        ADDI  r4, r4, 15
+        CMP   r2, r3
+        B     lt, .Lmi
+        MULI  r1, r13, 3        ; row 0: s0 + 3(s1 + 3(s2 + 3(s3 + 3 s4)))
+        ADD   r1, r1, r12
+        MULI  r1, r1, 3
+        ADD   r1, r1, r11
+        MULI  r1, r1, 3
+        ADD   r1, r1, r10
+        MULI  r1, r1, 3
+        ADD   r1, r1, r9
+        STW   r1, 0(r23)
+        MULI  r1, r19, 3        ; row 1
+        ADD   r1, r1, r18
+        MULI  r1, r1, 3
+        ADD   r1, r1, r17
+        MULI  r1, r1, 3
+        ADD   r1, r1, r16
+        MULI  r1, r1, 3
+        ADD   r1, r1, r14
+        STW   r1, 3(r23)
+        ADDI  r23, r23, 6
+        MULI  r1, r22, 6
+        ADD   r20, r20, r1
+        ADDI  r21, r21, -2
+        J     .Lmp
+.Lm1:   CMPI  r21, 1            ; an odd last row
+        B     lt, .Lmx
+        MOV   r2, r20
+        MOV   r4, r15
+        MULI  r3, r22, 3
+        ADD   r3, r3, r20
+        MOVI  r9, 0
+        MOVI  r10, 0
+        MOVI  r11, 0
+        MOVI  r12, 0
+        MOVI  r13, 0
+.Lm1i:  LDW   r5, 0(r2)
+        LDW   r7, 0(r4)
+        TDOT  r1, r5, r7
+        ADD   r9, r9, r1
+        LDW   r7, 3(r4)
+        TDOT  r1, r5, r7
+        ADD   r10, r10, r1
+        LDW   r7, 6(r4)
+        TDOT  r1, r5, r7
+        ADD   r11, r11, r1
+        LDW   r7, 9(r4)
+        TDOT  r1, r5, r7
+        ADD   r12, r12, r1
+        LDW   r7, 12(r4)
+        TDOT  r1, r5, r7
+        ADD   r13, r13, r1
+        ADDI  r2, r2, 3
+        ADDI  r4, r4, 15
+        CMP   r2, r3
+        B     lt, .Lm1i
+        MULI  r1, r13, 3
+        ADD   r1, r1, r12
+        MULI  r1, r1, 3
+        ADD   r1, r1, r11
+        MULI  r1, r1, 3
+        ADD   r1, r1, r10
+        MULI  r1, r1, 3
+        ADD   r1, r1, r9
+        STW   r1, 0(r23)
+.Lmx:   J     .Lrest
+
+; void tlm_head45(long *w, long rows, long nw, long *pl, long *acc, long S)
+; w holds 4 trit planes, S words apart (a 4-trit weight is sum_i 3^i
+; plane i): acc[r] = sum_{i,j} 3^(i+j) sum_c TDOT(plane i of w[r][c],
+; activation plane j word c). Eight sums, one per i + j. S is not
+; rows * nw when the rows are a part of the matrix (os/lib/tlmpar.c).
+tlm_head45:
+        ADDI  sp, sp, -42
+        STW   r9, 0(sp)
+        STW   r10, 3(sp)
+        STW   r11, 6(sp)
+        STW   r12, 9(sp)
+        STW   r13, 12(sp)
+        STW   r14, 15(sp)
+        STW   r16, 18(sp)
+        STW   r17, 21(sp)
+        STW   r18, 24(sp)
+        STW   r19, 27(sp)
+        STW   r20, 30(sp)
+        STW   r21, 33(sp)
+        STW   r22, 36(sp)
+        STW   r23, 39(sp)
+        LDW   r18, 42(sp)       ; w: this row in plane 0
+        LDW   r19, 45(sp)       ; rows left
+        LDW   r20, 57(sp)       ; S: plane i of a word is at index i*S
+        ADD   r21, r20, r20
+        ADD   r22, r21, r20
+        LDW   r23, 54(sp)       ; acc
+.Lhr:   CMPI  r19, 1
+        B     lt, .Lrest
+        MOV   r2, r18
+        LDW   r4, 51(sp)        ; pl
+        LDW   r3, 48(sp)
+        MULI  r3, r3, 3
+        ADD   r3, r3, r18       ; the end of the row
+        MOV   r18, r3           ; the next row
+        MOVI  r9, 0
+        MOVI  r10, 0
+        MOVI  r11, 0
+        MOVI  r12, 0
+        MOVI  r13, 0
+        MOVI  r14, 0
+        MOVI  r16, 0
+        MOVI  r17, 0
+.Lhi:   LDW   r5, 0(r2)
+        LDWX  r6, r2, r20, 0
+        LDWX  r7, r2, r21, 0
+        LDWX  r8, r2, r22, 0
+        LDW   r15, 0(r4)        ; activation plane 0
+        TDOT  r1, r5, r15
+        ADD   r9, r9, r1
+        TDOT  r1, r6, r15
+        ADD   r10, r10, r1
+        TDOT  r1, r7, r15
+        ADD   r11, r11, r1
+        TDOT  r1, r8, r15
+        ADD   r12, r12, r1
+        LDW   r15, 3(r4)        ; plane 1
+        TDOT  r1, r5, r15
+        ADD   r10, r10, r1
+        TDOT  r1, r6, r15
+        ADD   r11, r11, r1
+        TDOT  r1, r7, r15
+        ADD   r12, r12, r1
+        TDOT  r1, r8, r15
+        ADD   r13, r13, r1
+        LDW   r15, 6(r4)        ; plane 2
+        TDOT  r1, r5, r15
+        ADD   r11, r11, r1
+        TDOT  r1, r6, r15
+        ADD   r12, r12, r1
+        TDOT  r1, r7, r15
+        ADD   r13, r13, r1
+        TDOT  r1, r8, r15
+        ADD   r14, r14, r1
+        LDW   r15, 9(r4)        ; plane 3
+        TDOT  r1, r5, r15
+        ADD   r12, r12, r1
+        TDOT  r1, r6, r15
+        ADD   r13, r13, r1
+        TDOT  r1, r7, r15
+        ADD   r14, r14, r1
+        TDOT  r1, r8, r15
+        ADD   r16, r16, r1
+        LDW   r15, 12(r4)       ; plane 4
+        TDOT  r1, r5, r15
+        ADD   r13, r13, r1
+        TDOT  r1, r6, r15
+        ADD   r14, r14, r1
+        TDOT  r1, r7, r15
+        ADD   r16, r16, r1
+        TDOT  r1, r8, r15
+        ADD   r17, r17, r1
+        ADDI  r2, r2, 3
+        ADDI  r4, r4, 15
+        CMP   r2, r3
+        B     lt, .Lhi
+        MULI  r1, r17, 3        ; s0 + 3(s1 + ... + 3 s7)
+        ADD   r1, r1, r16
+        MULI  r1, r1, 3
+        ADD   r1, r1, r14
+        MULI  r1, r1, 3
+        ADD   r1, r1, r13
+        MULI  r1, r1, 3
+        ADD   r1, r1, r12
+        MULI  r1, r1, 3
+        ADD   r1, r1, r11
+        MULI  r1, r1, 3
+        ADD   r1, r1, r10
+        MULI  r1, r1, 3
+        ADD   r1, r1, r9
+        STW   r1, 0(r23)
+        ADDI  r23, r23, 3
+        ADDI  r19, r19, -1
+        J     .Lhr
+
+.Lrest: LDW   r9, 0(sp)
+        LDW   r10, 3(sp)
+        LDW   r11, 6(sp)
+        LDW   r12, 9(sp)
+        LDW   r13, 12(sp)
+        LDW   r14, 15(sp)
+        LDW   r16, 18(sp)
+        LDW   r17, 21(sp)
+        LDW   r18, 24(sp)
+        LDW   r19, 27(sp)
+        LDW   r20, 30(sp)
+        LDW   r21, 33(sp)
+        LDW   r22, 36(sp)
+        LDW   r23, 39(sp)
+        ADDI  sp, sp, 42
+        RET

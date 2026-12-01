@@ -1,0 +1,190 @@
+"""trilm.ty - a ternary language model writing text, in Tryton.
+
+TriLM 99M (SpectraSuite, Apache 2.0; nn/README.md): 16 layers
+whose matrices are ternary, run with TDOT by libtnn through the tnn
+module. This program holds the loop: it reads a prompt, tokenizes it,
+feeds it through the layers, then takes the most likely next token (or
+draws one) and prints it, token after token.
+
+The prompt comes on stdin. Lines that start with '#' set options:
+#n=0 (tokens to write; 0, the default, writes until the context is full
+or the model ends the text), #temp=800 (the temperature in thousandths;
+0 takes the most likely token, the same text every time, as the tests
+do), #seed=0 (for drawing: 0 takes a random
+seed from os.urandom and prints it at the end, so the text can be had
+again with #seed=N), #rep=1300 (the repetition penalty in thousandths:
+the logit of a token among the last #window=64 ones is divided by 1.3
+when positive and multiplied by it when negative, as llama.cpp's
+repeat_penalty; 1000 turns it off), #trace=1 (print the token ids and
+their logits, after the penalty, at the end). The other lines are the prompt; the last newline is dropped.
+With stdin a terminal, or no prompt in it, the prompt is EXAMPLE.
+Without the model (make trilm puts it in the image) it offers, on a
+terminal and with room on the disk, to download it (wget --tbytes).
+
+    $ echo 'A ternary computer is' | ty /usr/share/nn/trilm.ty
+    $ printf '#temp=800\n#n=40\nOnce upon a time\n' | ty /usr/share/nn/trilm.ty
+    $ ty /usr/share/nn/trilm.ty
+    Once upon a time, the first of these days is when I'm not sure what to do. ...
+
+The same file runs under CPython with the host's reference of the tnn
+module (tests/ty/pyrun.py) and prints the same."""
+import os
+import sys
+import shutil
+import subprocess
+from tnn import Model, load, encode, piece, embed, attn, mlp, head, logit, set_logit, sample
+
+MODEL = "/var/db/nn/trilm99m.tlm"
+EXAMPLE = "Once upon a time"
+# the converted model, as trytes (nn/trilm/tbview.py made the file)
+MODEL_URL = "https://huggingface.co/roman220220/trilm-99m-trinix/resolve/main/trilm99m.tlm.tb"
+MODEL_TRYTES = 44288517
+MODEL_MB = 139
+BLOCK = 2187
+
+
+def need_model(path: str) -> None:
+    """when the model is not installed: offer to download it (on a
+    terminal, with room on the disk), else stop with what to do"""
+    if os.path.exists(path):
+        return
+    print(f"trilm: the model {path} is not installed.", file=sys.stderr)
+    need = MODEL_TRYTES // BLOCK + 500             # and the indirect blocks
+    free = shutil.disk_usage(os.path.dirname(path))[2] // BLOCK
+    if free < need:
+        print(f"  It needs {need} blocks of disk and {free} are free: on the host, with the", file=sys.stderr)
+        print("  emulator stopped, ./trinix.sh --disk 59049 (then make trilm puts it in)", file=sys.stderr)
+        sys.exit(1)
+    if not sys.stdin.isatty():
+        print("  Run ty /usr/share/nn/trilm.ty on a terminal to download it, or on the host:", file=sys.stderr)
+        print("  make trilm, then ./trinix.sh (with the emulator stopped)", file=sys.stderr)
+        sys.exit(1)
+    print(f"  {MODEL_URL}", file=sys.stderr)
+    answer = input(f"Download it ({MODEL_MB} MB; {need} of {free} free blocks)? [y/N] ")
+    if answer.strip().lower() not in ["y", "yes"]:
+        sys.exit(1)
+    part = path + ".part"
+    r = subprocess.run(["wget", "--tbytes", "-O", part, MODEL_URL])
+    if r.returncode != 0 or not os.path.exists(part) or os.path.getsize(part) != MODEL_TRYTES:
+        print(f"trilm: the download failed (write access to {os.path.dirname(path)}: root)", file=sys.stderr)
+        if os.path.exists(part):
+            os.remove(part)
+        sys.exit(1)
+    os.rename(part, path)
+
+
+def lehmer(x: int) -> int:
+    """x * 48271 mod 2^31 - 1 (Schrage: no product above 2^31)"""
+    x = 48271 * (x % 44488) - 3399 * (x // 44488)
+    if x < 0:
+        x += 2147483647
+    return x
+
+
+def penalize(m: Model, recent: list[int], rep: int) -> None:
+    """the repetition penalty on the last logits: each token in recent
+    once, its logit divided by rep/1000 if positive, else multiplied"""
+    done: list[int] = []
+    for t in recent:
+        if t in done:
+            continue
+        done.append(t)
+        v = logit(m, t)
+        if v > 0:
+            set_logit(m, t, v * 1000 // rep)
+        else:
+            set_logit(m, t, -(-v * rep // 1000))
+
+
+def layers(m: Model, pos: int) -> None:
+    """the token in x through every layer; its keys and values go into
+    the cache at pos"""
+    for l in range(m.nlayers):
+        attn(m, l, pos)
+        mlp(m, l)
+
+
+n = 0
+temp = 800                          # drawn, as people want it; the tests set #temp=0
+seed = 0
+rep = 1300
+window = 64
+trace = 0
+lines: list[str] = []
+text = ""
+if not sys.stdin.isatty():
+    text = sys.stdin.read()
+for line in text.split("\n"):
+    if line.startswith("#") and "=" in line:
+        key = line[1:line.find("=")].strip()
+        val = int(line[line.find("=") + 1:].strip())
+        if key == "n":
+            n = val
+        elif key == "temp":
+            temp = val
+        elif key == "seed":
+            seed = val
+        elif key == "rep":
+            rep = val
+        elif key == "window":
+            window = val
+        elif key == "trace":
+            trace = val
+    else:
+        lines.append(line)
+assert rep > 0, "#rep must be above 0 (1000: no penalty)"
+prompt = "\n".join(lines)
+if prompt.endswith("\n"):
+    prompt = prompt[:-1]
+if prompt == "":
+    prompt = EXAMPLE
+
+need_model(MODEL)
+m = load(MODEL)
+ids = encode(m, prompt)
+assert len(ids) < m.ctx, f"the prompt does not fit the context ({m.ctx} tokens)"
+if n <= 0:
+    n = m.ctx - len(ids)
+assert len(ids) + n <= m.ctx, f"the prompt and {n} tokens do not fit the context ({m.ctx})"
+print(prompt, end="")
+
+pos = 0
+for t in ids[:-1]:              # the prompt: no logits needed until its last token
+    embed(m, t)
+    layers(m, pos)
+    pos += 1
+tok = ids[-1]
+drawn = temp > 0 and seed == 0      # 0 would stay 0 in lehmer: take a random seed
+if drawn:
+    for b in os.urandom(4):
+        seed = seed * 256 + b
+    seed = seed % 2147483646 + 1
+x = seed
+got: list[int] = []
+logits: list[int] = []
+for i in range(n):
+    embed(m, tok)
+    layers(m, pos)
+    pos += 1
+    tok = head(m)
+    if rep != 1000 and window > 0:
+        ctx = ids + got
+        penalize(m, ctx[max(0, len(ctx) - window):], rep)
+        tok = sample(m, 0, 0)               # temp 0: the largest after the penalty
+    if temp > 0:
+        x = lehmer(x)
+        r = x % 1048576 * 1048576
+        x = lehmer(x)
+        tok = sample(m, temp, r + x % 1048576)
+    got.append(tok)
+    logits.append(logit(m, tok))
+    if tok == m.eos:                    # the model ends the text
+        break
+    print(piece(m, tok), end="")
+print()
+if drawn:
+    print(f"(seed {seed})")
+if trace:
+    print(m.name, "prompt", ids)
+    print("tokens", got)
+    print("logits", logits)

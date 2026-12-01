@@ -1,0 +1,120 @@
+"""gc.ty - the collector (docs/TRYTON.md, "Memory"). Each part allocates
+and drops far more than it keeps, in one shape of value, and checks
+what it kept; all of them together allocate several times the 3^16
+trytes a process can hold, so without collection the program would
+run out of memory. run.sh also runs it with TY_GCSTATS=1 and checks
+that the heap stayed small."""
+import gc
+
+
+class Churn(Exception):
+    pass
+
+
+def strings(rounds: int) -> list[str]:
+    """big strings built by doubling, sliced, joined, formatted; one
+    piece of each round is kept"""
+    kept: list[str] = []
+    for r in range(rounds):
+        s = "abcdefgh" + str(r)
+        for k in range(12):
+            s = s + s
+        t = s[len(s) // 2:len(s) // 2 + 9] + f"/{r}:{len(s)}"
+        words = (t + " ") * 50
+        kept.append(" ".join(words.split()[:2]).upper())
+    return kept
+
+
+def lists(rounds: int) -> int:
+    """a list of lists made and dropped each round; a ring of rows keeps
+    a few of them alive across rounds, and they must stay intact"""
+    ring: list[list[int]] = []
+    for i in range(8):
+        ring.append([i])
+    check = 0
+    for r in range(rounds):
+        m: list[list[int]] = []
+        for i in range(60):
+            row: list[int] = []
+            for j in range(i % 7, 60):
+                row.append(j)
+            row.append(r)
+            m.append(row)
+        ring[r % 8] = m[r % 60]
+        check += sum(ring[(r + 3) % 8]) + len(m)
+    return check
+
+
+def nested(rounds: int) -> str:
+    """lists of lists of lists, with tuples inside, sorted and printed"""
+    out = ""
+    for r in range(rounds):
+        cube: list[list[list[tuple[str, int]]]] = []
+        for a in range(6):
+            plane: list[list[tuple[str, int]]] = []
+            for b in range(6):
+                plane.append([])
+                for c in range(6):
+                    plane[b].append((str(a * b + 5 - c), c))
+                plane[b].sort()
+            cube.append(plane)
+        out = repr(cube[r % 6][5][:2])
+        cube = []
+    return out
+
+
+def blobs(rounds: int) -> tuple[int, bytes]:
+    """bytes: zeros, repeats, slices, encode and decode"""
+    total = 0
+    last = b""
+    for r in range(rounds):
+        z = bytes(3000) + b"xyz" * 1000
+        s = z[2990:3010].hex() + str(r)
+        b = s.encode() + bytes([r % 127 + 1])
+        total += len(z) + len(b.decode("ascii"))
+        last = b[-6:]
+    return total, last
+
+
+def raises(rounds: int) -> list[str]:
+    """exceptions raised and caught, each with its own message; the
+    last of each kind is kept"""
+    last: list[str] = ["", "", ""]
+    for r in range(rounds):
+        try:
+            if r % 3 == 0:
+                raise Churn(f"round {r} " + "!" * (r % 40))
+            elif r % 3 == 1:
+                xs = [r]
+                xs[5] = 0
+            else:
+                print(int("x" + str(r)))
+        except Churn as e:
+            last[0] = str(e)
+        except IndexError as e:
+            last[1] = repr(e)
+        except ValueError as e:
+            last[2] = f"{type(e).__name__}: {e}"
+    return last
+
+
+# long-lived values made first: they must survive everything after
+keep: list[str] = []
+for i in range(200):
+    keep.append(f"keep-{i}-" + "k" * (i % 17))
+pairs: list[tuple[str, list[int]]] = []
+for i in range(50):
+    pairs.append((str(i), [i, i * i]))
+
+print("strings", strings(1000)[-3:])
+print("lists", lists(300))
+print("nested", nested(40))
+print("bytes", blobs(1500))
+print("raises", raises(3000))
+gc.collect()
+ok = len(keep) == 200 and keep[199] == "keep-199-" + "k" * (199 % 17)
+for i in range(200):
+    ok = ok and keep[i].startswith(f"keep-{i}-")
+for i in range(50):
+    ok = ok and pairs[i][0] == str(i) and pairs[i][1] == [i, i * i]
+print("kept", ok, keep[7], pairs[49])

@@ -1,0 +1,6 @@
+# System jobs run as root.
+# minute hour day-of-month month day-of-week command
+#
+# Optional daily syslog rotation at midnight. To use this schedule, set
+# syslogd_flags="-s 0" in rc.conf and restart syslogd.
+# 0 0 * * * test -r /var/run/syslogd.pid && kill -USR1 "$(cat /var/run/syslogd.pid)"

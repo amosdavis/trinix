@@ -1,0 +1,3 @@
+# error: st_mtime is a float
+import os
+print(os.stat(".").st_mtime)

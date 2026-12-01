@@ -1,0 +1,127 @@
+#!/bin/sh
+# tests/ty/run.sh - differential tests of Tryton (docs/TRYTON.md). Each
+# tests/ty/*.ty is a Python 3 program: the host's python3 runs it (with
+# the ternary builtins of tests/ty/tryton.py) for the reference output,
+# then ty compiles and runs it inside trinix. stdout and the exit status
+# must be the same. One boot runs every test; the results are read back
+# from the image with tfs cat.
+#
+# Programs run in tests/ty on the host and in /t in trinix, next to the
+# data files they read (tests/ty/*.tnn, *.txt). /var/db/nn is the
+# repository's nn/ on the host (pyrun.py).
+#
+# Also checked in the same boot: ty -c builds a program, and ty builds
+# itself inside trinix with cc and prints the same C as the host's ty.
+# Every program runs a second time with TY_GCSTRESS=1 (the collector
+# before every allocation, docs/TRYTON-MEMORY.md); gc*.ty instead runs
+# once with TY_GCSTATS=1, and its heap must stay small.
+cd "$(dirname "$0")/../.."
+O=out/test-ty
+D=out/test-ty.img
+rm -rf $O
+mkdir -p $O
+trap 'rm -f $D $D.new' EXIT INT TERM
+fail=0
+TESTS=${TY_TESTS:-$(cd tests/ty && ls *.ty | sed "s/\.ty$//")}   # TY_TESTS="a b": only those
+STRESS=$(for n in $TESTS; do echo $n; done | grep -v '^gc')   # gc*.ty: too long for it
+
+# NAME.args, if there, has the program's arguments (sys.argv); NAME.stdin
+# its standard input (else /dev/null)
+args() { [ -f tests/ty/$1.args ] && cat tests/ty/$1.args; }
+input() { [ -f tests/ty/$1.stdin ] && echo $1.stdin || echo /dev/null; }
+# gc*.ty run with the collector's counts on stderr (NAME.stats): their
+# heap must stay under GCHEAP trytes (a sixth of a process's 3^16)
+GCHEAP=7174453
+stats() { case $1 in gc*) [ "$2" ] && echo " 2> $1.stats" || echo "TY_GCSTATS=1 ";; esac; }
+
+# the compiler on the host (system cc): -C output is the reference for
+# the self-build check
+${CC:-cc} -O1 -w -o $O/ty os/bin/ty/*.c || { echo "FAIL ty (host build)"; exit 1; }
+for n in $TESTS; do
+    a=$(args $n)
+    i=$(input $n)
+    (cd tests/ty && python3 -I pyrun.py $n.ty $a < $i) > $O/$n.want 2> $O/$n.pyerr
+    echo $? > $O/$n.wantrc
+    (cd tests/ty && ../../$O/ty -C $n.ty) > $O/$n.c 2> $O/$n.cerr || { echo "FAIL $n (ty -C on the host)"; cat $O/$n.cerr; fail=1; }
+done
+# what v1 cannot compile with Python's meaning is a compile-time error:
+# tests/ty/reject/*.ty start with "# error: <part of the message>"
+nrej=0
+for t in tests/ty/reject/*.ty; do
+    want=$(head -1 $t | sed 's/^# error: //')
+    if $O/ty -C $t > /dev/null 2> $O/reject.err; then
+        echo "FAIL reject/$(basename $t): ty accepted it"; fail=1
+    elif ! grep -qF -- "$want" $O/reject.err; then
+        echo "FAIL reject/$(basename $t): wanted '$want', got: $(cat $O/reject.err)"; fail=1
+    else
+        nrej=$((nrej + 1))
+    fi
+done
+
+sh os/mkdisk.sh $D > /dev/null || exit 1
+out/tfs put $D tests/lib/autologin /etc/autologin
+out/tfs mkdir $D /t
+{
+    echo "cd /t"
+    for n in $TESTS; do echo "$(stats $n)ty $n.ty $(args $n) < $(input $n) > $n.out$(stats $n 2); echo \$? > $n.rc"; done
+    # the collector's stress mode: a collection before every allocation,
+    # freed blocks poisoned (os/lib/tygc.c); the output must not change
+    for n in $STRESS; do echo "TY_GCSTRESS=1 ty $n.ty $(args $n) < $(input $n) > $n.sout; echo \$? > $n.src"; done
+    echo "ty -c basic.ty -o basic && ./basic > basic.out2; echo \$? > basic.rc2"
+    echo "ty -C basic.ty > basic.c1"
+    echo "cc -o /tmp/ty2 /usr/src/bin/ty/*.c && /tmp/ty2 -C basic.ty > basic.c2"
+    echo "echo ty-tests-done"
+} > $O/guest.sh
+out/tfs put $D $O/guest.sh /t/run.sh
+for n in $TESTS; do out/tfs put $D tests/ty/$n.ty /t/$n.ty; done
+for f in tests/ty/*.tnn tests/ty/*.txt tests/ty/*.stdin; do out/tfs put $D $f /t/$(basename $f); done
+timeout 900 out/trivm -q -d $D out/bios.trx > $O/console.log 2>&1 <<'EOS'
+sh /t/run.sh
+shutdown 0
+EOS
+grep -q '^ty-tests-done' $O/console.log || { echo "FAIL ty: the guest script did not finish (see $O/console.log)"; fail=1; }
+
+pass=0
+for n in $TESTS; do
+    out/tfs cat $D /t/$n.out > $O/$n.got 2> /dev/null
+    rc=$(out/tfs cat $D /t/$n.rc 2> /dev/null)
+    want=$(cat $O/$n.wantrc)
+    if [ "$rc" != "$want" ] || ! cmp -s $O/$n.got $O/$n.want; then
+        echo "FAIL $n (exit $rc, python $want)"
+        diff $O/$n.got $O/$n.want | head -10
+        fail=1
+    else
+        pass=$((pass + 1))
+    fi
+done
+for n in $TESTS; do
+    case $n in gc*) ;; *) continue;; esac
+    heap=$(out/tfs cat $D /t/$n.stats 2> /dev/null | sed -n 's/^gc: .*, heap \([0-9]*\)$/\1/p')
+    if [ -z "$heap" ] || [ "$heap" -ge $GCHEAP ]; then
+        echo "FAIL $n: the heap grew to ${heap:-?} trytes (limit $GCHEAP): $(out/tfs cat $D /t/$n.stats 2> /dev/null)"
+        fail=1
+    else
+        gcinfo="$gcinfo; $n: $(out/tfs cat $D /t/$n.stats | sed 's/^gc: //')"
+    fi
+done
+nstress=0
+for n in $STRESS; do
+    out/tfs cat $D /t/$n.sout > $O/$n.sgot 2> /dev/null
+    rc=$(out/tfs cat $D /t/$n.src 2> /dev/null)
+    if [ "$rc" != "$(cat $O/$n.wantrc)" ] || ! cmp -s $O/$n.sgot $O/$n.want; then
+        echo "FAIL $n under TY_GCSTRESS=1 (exit $rc, python $(cat $O/$n.wantrc))"
+        diff $O/$n.sgot $O/$n.want | head -10
+        fail=1
+    else
+        nstress=$((nstress + 1))
+    fi
+done
+out/tfs cat $D /t/basic.out2 > $O/basic.got2 2> /dev/null
+[ "$(out/tfs cat $D /t/basic.rc2 2> /dev/null)" = 0 ] && cmp -s $O/basic.got2 $O/basic.want ||
+    { echo "FAIL ty -c: the built program differs"; fail=1; }
+out/tfs cat $D /t/basic.c1 > $O/basic.c1 2> /dev/null
+out/tfs cat $D /t/basic.c2 > $O/basic.c2 2> /dev/null
+cmp -s $O/basic.c1 $O/basic.c && cmp -s $O/basic.c2 $O/basic.c ||
+    { echo "FAIL ty self-build: /bin/ty -C, a ty built inside trinix and the host's ty differ"; fail=1; }
+[ $fail -eq 0 ] && echo "ok   ty ($pass programs print what CPython prints, $nstress also when collecting at every allocation, $nrej unsupported ones rejected; ty -c; ty builds itself in trinix$gcinfo)"
+exit $fail

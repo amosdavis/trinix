@@ -1,0 +1,29 @@
+; start.tas - the BIOS's entry and the few things C cannot do. The BIOS
+; is linked raw at BIOS_BASE (bios.c, Makefile), far above any kernel,
+; and runs in S mode on physical addresses with IRQs off.
+        .text
+        .global _start, wfi, jump, early
+        .extern main, early_trap
+
+_start: MOVI  sp, stack_top
+        MOVI  fp, 0
+        CALL  main                  ; returns only on failure
+        HALT
+
+; sleep until an IRQ is pending (the timer or console input)
+wfi:    WFI
+        RET
+
+; TVEC until the kernel sets its own: a kernel that traps before that
+; gets a message and the machine stops (as a panic does)
+early:  MOVI  sp, stack_top
+        CALL  early_trap
+        HALT
+
+; jump(entry): start the kernel
+jump:   LDW   r2, 0(sp)
+        JALR  r0, r2, 0
+
+        .bss
+stack:  .zero 6561
+stack_top:

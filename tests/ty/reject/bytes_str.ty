@@ -1,0 +1,2 @@
+# error: unsupported operand types for +: bytes and str
+print(b"a" + "b")

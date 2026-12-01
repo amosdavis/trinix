@@ -1,0 +1,4 @@
+# error: takes args positionally
+import subprocess
+r = subprocess.run(["echo", "x"], True)
+print(r.returncode)

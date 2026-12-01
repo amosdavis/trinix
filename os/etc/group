@@ -1,0 +1,5 @@
+root:x:0:
+wheel:x:10:root,user
+users:x:100:user
+user:x:1000:
+httpd:x:80:

@@ -1,0 +1,66 @@
+"""strings: literals, indexing, slices, methods, comparisons, f-strings"""
+
+s = "hello, world"
+print(s, len(s), s[0], s[-1], s[7], s[-5])
+print(s[0:5], s[7:], s[:5], s[-5:], s[::2], s[::-1], s[3:1], s[-100:100], s[5:-3])
+print(s[1:10:3], s[10:1:-2], s[:], s[100:])
+print('single', "double", '''triple
+quoted''', """another
+one""")
+print("tab\tnew\\nline", 'it\'s', "say \"hi\"", "\x41\x42", "\101", r"raw\n" + "x")
+print("adjacent " "literals " 'join')
+print("a" + "b" + "c", "ab" * 3, 3 * "-", "x" * 0, "" + "")
+
+# comparisons are by code point
+words = ["pear", "apple", "fig", "Apple", "applesauce", ""]
+for w in words:
+    print(repr(w), w < "fig", w == "fig", w >= "apple", "app" in w, "e" not in w)
+print("abc" < "abd" < "b", "Z" < "a", "" < "a")
+
+# methods
+t = "  The quick brown fox  "
+print("[" + t.strip() + "]", "[" + t.lstrip() + "]", "[" + t.rstrip() + "]")
+print(t.split(), "a,b,,c".split(","), "a--b--c".split("--"), "".split(), "one".split(","))
+print("-".join(["x", "y", "z"]), "".join(["a", "b"]), ", ".join(t.split()))
+print("Hello".upper(), "Hello".lower(), "MiXeD 123".upper())
+print("hello".startswith("he"), "hello".startswith("lo"), "hello".endswith("lo"), "hello".endswith(""))
+print("hello".find("l"), "hello".find("lo"), "hello".find("z"), "hello".find(""))
+print("aaa".replace("a", "bb"), "hello world".replace("o", "0"), "abc".replace("", "-"), "x".replace("y", "z"))
+print("123".isdigit(), "12a".isdigit(), "".isdigit(), "abc".isalpha(), "ab1".isalpha(), "  \t".isspace())
+
+# str() and int()
+n = -1234
+print(str(n), str(True), str(False), str("s"), str([1, 2]), str(0), int("77") + 1, int(str(n)) == n)
+print(repr("a'b"), repr('a"b'), repr("a'b\"c"), repr("\n\t\\"), repr(""), repr(5), repr(True))
+print(ord("A"), ord("z"), chr(65), chr(97) + chr(98), ord(chr(200)) == 200)
+
+# iteration and building
+out = ""
+for c in "abc":
+    out = out + c.upper() + "."
+print(out)
+acc = ""
+for i in range(5):
+    acc += str(i)
+print(acc, len(acc))
+rev = ""
+for c in "stressed":
+    rev = c + rev
+print(rev)
+
+# f-strings
+name = "trinix"
+k = 3
+print(f"{name} has {k} harts and {k * 9} trytes", f"{{braces}}", f"{name!r}", f"{[1, 2]}", f"{True}")
+print(f"{name.upper()}-{len(name)}-{name[0]}", f"" == "", f"plain")
+print(f"nested {'quote'} and {k if k > 2 else 0}")
+print(f"{k}{k}{k}{k}{k}{k}{k}{k}{k}{k}{k}{k}")
+
+
+def greet(who: str, times: int) -> str:
+    return ", ".join([f"hi {who}"] * times)
+
+
+print(greet("you", 3))
+if __name__ == "__main__":
+    print("main", __name__)

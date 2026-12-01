@@ -1,0 +1,3 @@
+# sourced by os/install.sh: bunzip2 and bzcat are bzip2 under other names
+put $O/ports/bzip2/bzip2.$X /bin/bunzip2
+put $O/ports/bzip2/bzip2.$X /bin/bzcat

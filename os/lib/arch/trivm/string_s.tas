@@ -1,0 +1,96 @@
+; string_s.tas - the hottest string functions by hand. trc keeps every
+; variable in memory, so the C versions spent 2-3 times the instructions.
+; Leaf functions: arguments at 0(sp), 3(sp), 6(sp); result in r1;
+; r1..r8 are scratch. ALU instructions set nz, loads do not.
+        .text
+        .global strlen, strcmp, memcpy, memset
+
+; size_t strlen(char *s)
+strlen: LDW   r2, 0(sp)
+        MOV   r1, r2
+.Lsl:   LDT   r3, 0(r1)
+        ADDI  r1, r1, 1
+        CMPI  r3, 0
+        B     ne, .Lsl
+        SUB   r1, r1, r2
+        ADDI  r1, r1, -1
+        RET
+
+; int strcmp(char *a, char *b)
+strcmp: LDW   r2, 0(sp)
+        LDW   r3, 3(sp)
+.Lsc:   LDT   r4, 0(r2)
+        LDT   r5, 0(r3)
+        SUB   r1, r4, r5
+        B     ne, .Lscx
+        CMPI  r4, 0
+        B     eq, .Lscx
+        ADDI  r2, r2, 1
+        ADDI  r3, r3, 1
+        J     .Lsc
+.Lscx:  RET
+
+; void *memcpy(void *d, void *s, size_t n): words when both are aligned
+memcpy: LDW   r2, 0(sp)         ; d
+        LDW   r3, 3(sp)         ; s
+        LDW   r5, 6(sp)         ; n
+        MOV   r1, r2
+        MODI  r6, r2, 3
+        B     ne, .Lmct
+        MODI  r6, r3, 3
+        B     ne, .Lmct
+.Lmcw:  CMPI  r5, 9             ; three words at a time
+        B     lt, .Lmcw1
+        LDW   r4, 0(r3)
+        LDW   r6, 3(r3)
+        LDW   r7, 6(r3)
+        STW   r4, 0(r2)
+        STW   r6, 3(r2)
+        STW   r7, 6(r2)
+        ADDI  r2, r2, 9
+        ADDI  r3, r3, 9
+        ADDI  r5, r5, -9
+        J     .Lmcw
+.Lmcw1: CMPI  r5, 3
+        B     lt, .Lmct
+        LDW   r4, 0(r3)
+        STW   r4, 0(r2)
+        ADDI  r2, r2, 3
+        ADDI  r3, r3, 3
+        ADDI  r5, r5, -3
+        J     .Lmcw1
+.Lmct:  CMPI  r5, 0             ; the rest, a tryte at a time
+        B     le, .Lmcx
+        LDT   r4, 0(r3)
+        STT   r4, 0(r2)
+        ADDI  r2, r2, 1
+        ADDI  r3, r3, 1
+        ADDI  r5, r5, -1
+        J     .Lmct
+.Lmcx:  RET
+
+; void *memset(void *d, int c, size_t n): words when aligned
+memset: LDW   r2, 0(sp)         ; d
+        LDW   r3, 3(sp)         ; c
+        LDW   r5, 6(sp)         ; n
+        MOV   r1, r2
+        TEXT  r3, r3, 243       ; the low tryte of c, as a char store keeps it
+        MODI  r6, r2, 3
+        B     ne, .Lmst
+        MULI  r4, r3, 19683     ; the tryte in all three places of a word
+        ADD   r4, r4, r3
+        MULI  r4, r4, 19683
+        ADD   r4, r4, r3
+.Lmsw:  CMPI  r5, 3
+        B     lt, .Lmst
+        STW   r4, 0(r2)
+        ADDI  r2, r2, 3
+        ADDI  r5, r5, -3
+        J     .Lmsw
+.Lmst:  CMPI  r5, 0
+        B     le, .Lmsx
+        STT   r3, 0(r2)
+        ADDI  r2, r2, 1
+        ADDI  r5, r5, -1
+        J     .Lmst
+.Lmsx:  RET

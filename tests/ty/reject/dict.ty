@@ -1,0 +1,3 @@
+# error: unhashable type: 'list'
+d: dict[list[int], int] = {}
+print(len(d))

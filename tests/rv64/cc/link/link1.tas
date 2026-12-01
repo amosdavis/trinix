@@ -1,0 +1,24 @@
+; link1.tas - tld's riscv64 relocations across objects (tests/rv64/cc/run.sh):
+; with link2.tas, linked through a TLIB8 library. Prints "OK".
+        .text
+        .global main, main_back
+        .extern far, farb, counter, cptr, putchar
+main:   ADDI  sp, sp, -16
+        SD    ra, 8(sp)
+        LI    t0, 75
+        SD    t0, counter, t1       ; HI20 + LO12_S to the other object's data
+        CALL  far                   ; CALL: prints 'O'
+        BEQ   zero, zero, farb      ; BRANCH into the other object
+        ADDI  a0, zero, 1           ; not reached
+        J     .Ldone
+main_back:                          ; farb's JAL comes back here
+        LA    t0, cptr
+        LWU   t0, 0(t0)             ; ABS32: counter's address
+        LD    a0, 0(t0)             ; 75, 'K'
+        CALL  putchar
+        ADDI  a0, zero, 10
+        CALL  putchar
+        ADDI  a0, zero, 0
+.Ldone: LD    ra, 8(sp)
+        ADDI  sp, sp, 16
+        RET

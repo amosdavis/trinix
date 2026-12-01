@@ -1,0 +1,5 @@
+# error: a sqlite3 cursor's rows need a type
+import sqlite3
+con = sqlite3.connect(":memory:")
+for row in con.execute("SELECT 1"):
+    print(row)

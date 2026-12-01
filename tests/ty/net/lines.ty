@@ -1,0 +1,94 @@
+# socket.create_connection and makefile(): a line protocol with the
+# host's line server (tests/ty/net/server.py; sys.argv: host, port), then
+# the files' details on a connection inside this process.
+import socket
+import sys
+from typing import BinaryIO, TextIO
+
+
+def reply(f: BinaryIO) -> str:
+    return f.readline().decode().rstrip()
+
+
+def command(w: BinaryIO, r: BinaryIO, line: str) -> str:
+    w.write(line.encode() + b"\r\n")
+    w.flush()
+    return reply(r)
+
+
+host = sys.argv[1]
+port = int(sys.argv[2])
+s = socket.create_connection((host, port), timeout=30)
+r = s.makefile("rb")
+w = s.makefile("wb")
+print(reply(r))
+for word in ["hello", "ternary world", "x" * 300]:
+    print(command(w, r, "ECHO " + word)[:40])
+print(command(w, r, "NOPE"))
+print(command(w, r, "QUIT"))
+print(r.readline(), r.read(), r.read(5))
+r.close()
+w.close()
+s.close()
+
+# text mode: the same server, lines as str
+with socket.create_connection((host, port)) as s2:
+    t = s2.makefile("rw")
+    print(repr(t.readline()))
+    n = t.write("ECHO héllo\r\nQUIT\r\n")
+    t.flush()
+    for line in t:
+        print(n, repr(line))
+    t.close()
+
+# a connection inside this process
+srv = socket.socket()
+srv.bind(("127.0.0.1", 0))
+srv.listen(1)
+c = socket.create_connection(srv.getsockname(), 5)
+conn, peer = srv.accept()
+out = conn.makefile("wb")
+out.write(b"one\r\ntwo\rthree\nf\xc3\xbcnf\nsix")
+print("buffered, nothing sent yet:", out.write(b"\n"))
+out.flush()
+out.close()
+conn.shutdown(socket.SHUT_WR)
+tf = c.makefile()
+print(repr(tf.readline()), repr(tf.readline()), repr(tf.read(3)), repr(tf.read(4)))
+print(repr(tf.read()), repr(tf.read()), repr(tf.readline()))
+try:
+    tf.write("x")
+except OSError as e:
+    print(type(e).__name__, e, isinstance(e, ValueError))
+tf.close()
+try:
+    tf.readline()
+except ValueError as e:
+    print(type(e).__name__, e)
+bf = conn.makefile("wb")
+try:
+    bf.read()
+except OSError as e:
+    print(type(e).__name__, e)
+bf.close()
+c.close()
+conn.close()
+srv.close()
+
+# a socket closed while its file is open stays open for the file
+a = socket.socket()
+a.bind(("127.0.0.1", 0))
+a.listen(1)
+b = socket.create_connection(a.getsockname())
+d, x = a.accept()
+rf = b.makefile("rb")
+b.close()
+d.sendall(b"still there\nand more\n")
+d.close()
+lines: list[bytes] = []
+for ln in rf:
+    lines.append(ln)
+print(lines)
+rf.close()
+print(b.fileno())
+a.close()

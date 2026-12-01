@@ -1,0 +1,9 @@
+# tests/arch/clang-allow.txt - errors tests/arch/clang.sh knows about.
+# One per line: FILE | MESSAGE PREFIX | REASON (and the ARCH.md step
+# that removes it). FILE is where clang reports the error; the message
+# is matched by its beginning. The list only shrinks: fix the cause and
+# drop the line (the check names lines it no longer needs).
+
+# functions used without their header: trc accepts the implicit
+# declaration, C99 does not (D1)
+os/bin/tnn.c | call to undeclared function 'uptime' | no <unistd.h> (D1)

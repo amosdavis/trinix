@@ -1,0 +1,12 @@
+; link2.tas - the other half of link1.tas, a library member.
+        .text
+        .global far, farb
+        .extern main_back, putchar
+far:    ADDI  a0, zero, 79          ; 'O'
+        TAIL  putchar               ; returns to far's caller
+farb:   J     main_back             ; JAL into the other object
+        .data
+        .global counter, cptr
+        .align 8
+counter: .dword 0
+cptr:   .word counter

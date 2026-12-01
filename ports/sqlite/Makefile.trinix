@@ -1,0 +1,17 @@
+# trinix build of SQLite (TRINIX.md): the sqlite3 shell, from shell.c and
+# the amalgamation (sqlite3t.c and shellt.c wrap them, unmodified), and
+# libsqlite3.a (the library and Tryton's sqlite3 glue, tysql.c, installed
+# as /usr/lib/libsqlite3.a for ty)
+sqlite_PROGS = sqlite3
+SQLITE_FLAGS = -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_WAL -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_MAX_MMAP_SIZE=0 \
+               -DSQLITE_OMIT_LOOKASIDE -DSQLITE_HAVE_ISNAN=1
+$(OSO)/ports/sqlite/sqlite3t.tas $(OSO)/ports/sqlite/shellt.tas: TRC += $(SQLITE_FLAGS)
+$(OSO)/ports/sqlite/sqlite3t.tas: ports/sqlite/sqlite3.c ports/sqlite/sqlite3.h ports/sqlite/Makefile.trinix
+$(OSO)/ports/sqlite/shellt.tas: ports/sqlite/shell.c ports/sqlite/sqlite3.h ports/sqlite/Makefile.trinix
+$(OSO)/ports/sqlite/tysql.tas: ports/sqlite/sqlite3.h os/include/tryton.h ports/sqlite/Makefile.trinix
+SQLITE_LIBOBJ = $(OSO)/ports/sqlite/sqlite3t.o $(OSO)/ports/sqlite/tysql.o
+$(OSO)/ports/sqlite/libsqlite3.a: $(SQLITE_LIBOBJ) $(OUT)/tld
+	$(TLD) -A $@ $(SQLITE_LIBOBJ)
+# explicit link (sqlite3.c is the library, not the program)
+$(OSO)/ports/sqlite/sqlite3.$(X): $(OSO)/ports/sqlite/shellt.o $(OSO)/ports/sqlite/libsqlite3.a $(OSO)/lib/crt0.o $(OSO)/lib/libc.a $(OUT)/tld
+	$(TLD) $(PROG_LDFLAGS) -o $@ $(OSO)/lib/crt0.o $(OSO)/ports/sqlite/shellt.o $(OSO)/ports/sqlite/libsqlite3.a $(OSO)/lib/libc.a

@@ -1,0 +1,38 @@
+# sockets.ty - unix-domain sockets in Tryton (docs/TRYTON-NET.md
+# "Unix-domain sockets"): a tiny server that answers in upper case,
+# and a client talking to it, here in one program. The server's name
+# is a socket node in the current directory, echo.sock: ls -l shows it
+# with an "s" while it is there.
+import os
+import socket
+
+PATH = "echo.sock"
+if os.path.exists(PATH):
+    os.remove(PATH)                 # a name from an earlier run
+
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(PATH)
+server.listen(1)
+
+client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+client.connect(PATH)                # waits in the server's queue
+conn, addr = server.accept()
+
+for word in ["hello", "ternary", "world"]:
+    client.sendall(word.encode())
+    data = conn.recv(64)
+    conn.sendall(data.upper())
+    print(word, "->", client.recv(64).decode())
+
+client.close()
+print("after the client closed, the server reads", conn.recv(64))
+conn.close()
+server.close()
+os.remove(PATH)
+
+# two sockets already connected to each other, no name needed
+a, b = socket.socketpair()
+a.sendall(b"ping")
+print("socketpair:", b.recv(16))
+a.close()
+b.close()

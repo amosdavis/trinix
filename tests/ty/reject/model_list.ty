@@ -1,0 +1,4 @@
+# error: a tnn Model cannot be printed
+import tnn
+ms: list[tnn.Model] = []
+print(len(ms))

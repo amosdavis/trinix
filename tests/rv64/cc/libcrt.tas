@@ -1,0 +1,84 @@
+; libcrt.tas - a runtime for riscv64 test programs that link trinix's
+; libc (out/riscv64/lib/libc.a) and run bare on trivm's RV64 core (trivm
+; -m rv64), without the kernel. main runs in U mode; its system calls
+; (ECALL with trinix's numbers, os/lib/arch/riscv64/sys.tas) trap to
+; the M-mode handler below, which answers the few a test needs with the
+; core's host calls (Linux numbers: 64 write, 93 exit): 1 _exit, 4 write
+; and 10 sbrk (a heap above _end); every other call fails with ENOSYS.
+; Every register but a0 comes back unchanged, as from the kernel.
+; Link this object first (the stack is its bss); mstatus.FS is on.
+        .text
+        .global _start
+        .extern main, exit, _end
+_start: LA    sp, stack_top
+        MV    t0, sp
+        LA    t1, _end
+.Lzero: BGEU  t0, t1, .Lgo
+        SB    zero, 0(t0)
+        ADDI  t0, t0, 1
+        J     .Lzero
+.Lgo:   LA    t0, _end              ; the heap starts at _end, 16-aligned
+        ADDI  t0, t0, 15
+        ANDI  t0, t0, -16
+        LA    t1, brk
+        SD    t0, 0(t1)
+        LI    t0, 8192              ; mstatus.FS = Initial
+        CSRS  mstatus, t0
+        LA    t0, mtrap
+        CSRW  mtvec, t0
+        LI    t0, 6144              ; MPP = U
+        CSRC  mstatus, t0
+        LA    t0, umain
+        CSRW  mepc, t0
+        MRET
+umain:  LI    a0, 0
+        LI    a1, 0
+        LI    a2, 0
+        CALL  main
+        CALL  exit
+.Lhang: J     .Lhang
+
+; an ECALL from U mode: a7 is trinix's number
+mtrap:  CSRW  mscratch, t0
+        CSRR  t0, mcause
+        ADDI  t0, t0, -8
+        BNEZ  t0, .Lfault
+        LI    t0, 4
+        BEQ   a7, t0, .Lwrite
+        LI    t0, 1
+        BEQ   a7, t0, .Lexit
+        LI    t0, 10
+        BEQ   a7, t0, .Lsbrk
+        LI    a0, -38               ; ENOSYS
+        J     .Lback
+.Lwrite:
+        MV    t0, a7
+        LI    a7, 64
+        ECALL                       ; from M mode: the host's write
+        MV    a7, t0
+        J     .Lback
+.Lexit: LI    a7, 93
+        ECALL
+.Lsbrk: LA    t0, brk               ; a0 = the old break, brk += a0
+        LD    a7, 0(t0)
+        ADD   a0, a0, a7
+        SD    a0, 0(t0)
+        MV    a0, a7
+        LI    a7, 10
+.Lback: CSRR  t0, mepc
+        ADDI  t0, t0, 4
+        CSRW  mepc, t0
+        CSRR  t0, mscratch
+        MRET
+; anything else is a crash: exit 99 with the cause
+.Lfault:
+        LI    a0, 99
+        LI    a7, 93
+        ECALL
+
+        .data
+brk:    .dword 0
+        .bss
+        .align 16
+stack:  .zero 1048576
+stack_top:

@@ -1,0 +1,6 @@
+# int() of text that is not a number, and assert, exit status 1
+total = 0
+for s in ["12", " -3 ", "4_0", "x9"]:
+    total += int(s)
+    print(s, total)
+assert total < 0, "never checked"

@@ -1,0 +1,18 @@
+# trinix build of libtomcrypt and libtommath as dropbear configures
+# them, plus dropbear's curve25519.c and DH groups (see TRINIX.md)
+crypto_PROGS = cryptotest
+CRYPTO_LTC = $(filter-out %/aes_tab.c,$(wildcard ports/crypto/libtomcrypt/src/*/*.c \
+             ports/crypto/libtomcrypt/src/*/*/*.c ports/crypto/libtomcrypt/src/*/*/*/*.c))
+crypto_LIBSRC = $(patsubst ports/crypto/%,%,$(wildcard ports/crypto/dropbear/*.c) \
+                $(CRYPTO_LTC) $(wildcard ports/crypto/libtommath/*.c))
+# the headers live in three directories: libtomcrypt's include each
+# other and dropbear's options.h, libtomcrypt's math descriptor
+# includes <tommath.h>
+CRYPTO_INC = -I ports/crypto/libtomcrypt/src/headers -I ports/crypto/libtommath -I ports/crypto/dropbear
+$(OSO)/ports/crypto/%.tas: TRC += $(CRYPTO_INC)
+# as dropbear's libtomcrypt/Makefile: the library's own sources see the
+# mp_* macros over the math descriptor (ltc_mp)
+$(OSO)/ports/crypto/libtomcrypt/%.tas: TRC += -DLTC_SOURCE
+# PORTHDRS reaches two levels below ports/; libtomcrypt's headers lie deeper
+CRYPTO_TAS = $(patsubst %.c,$(OSO)/ports/crypto/%.tas,$(crypto_LIBSRC) $(crypto_PROGS:=.c))
+$(CRYPTO_TAS): $(wildcard ports/crypto/libtomcrypt/src/headers/*.h) ports/crypto/Makefile.trinix

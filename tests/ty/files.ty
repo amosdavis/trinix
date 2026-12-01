@@ -1,0 +1,112 @@
+"""open() in text and byte modes, with, iteration, errors."""
+import os
+import shutil
+import sys
+
+W = "_files.d"
+if os.path.exists(W):
+    shutil.rmtree(W)
+os.mkdir(W)
+p = os.path.join(W, "a.txt")
+f = open(p, "w")
+print(f.write("line one\n"), f.write("two\r\nthree\rfour"), f.write("\n"))
+f.close()
+with open(p) as f:
+    print(repr(f.read()))
+with open(p, "r") as f:
+    print(repr(f.readline()), repr(f.read(3)), repr(f.readline()))
+    for line in f:
+        print(repr(line))
+    print(repr(f.readline()), repr(f.read()))
+with open(p, "a", encoding="utf-8") as f:
+    f.write("appended é ж €\n")
+    print("in", "a file", 42, sep="-", end="!\n", file=f)
+text = open(p).read()
+print(text.split("\n"), len(text))
+with open(p) as f:
+    lines = f.readlines()
+print(len(lines), lines[-2:])
+with open(p, "rt") as f:
+    print(f.read(10), f.read(0) == "", f.read(4))
+
+# bytes: one byte per tryte, all 256 values survive
+q = os.path.join(W, "b.bin")
+values: list[int] = []
+for i in range(256):
+    values.append(i)
+data = bytes(values)
+with open(q, "wb") as g:
+    print(g.write(data), g.write(b"end\r\nx"))
+r = open(q, "rb").read()
+print(len(r), r == data + b"end\r\nx", r[250:])
+with open(q, "rb") as g:
+    print(g.read(4), g.readline(), len(g.read()), g.read(), g.readline())
+with open(q, "ab") as g:
+    g.write(b"\nlast")
+n = 0
+with open(q, "rb") as g:
+    for chunk in g:
+        n += 1
+        print(len(chunk), chunk[-3:], end=" | ")
+print(n)
+with open(q, "rb") as g:
+    print(len(g.readlines()))
+s = os.path.join(W, "ascii.txt")
+with open(s, "w") as h:
+    h.write("plain ASCII text\n")
+print(open(s, "rb").read(), open(s, "rb").read().decode().upper())
+
+# errors as CPython's
+for path in ["_files_nofile", W, "_files_nodir/x"]:
+    for k in range(3):
+        if k == 1 and path == "_files_nofile":
+            continue
+        try:
+            if k == 0:
+                open(path)
+            elif k == 1:
+                open(path, "w")
+            else:
+                open(path, "rb")
+        except OSError as e:
+            print(k, type(e).__name__, e.errno, e.strerror, e.filename, e)
+f = open(p)
+f.close()
+f.close()
+for which in [1, 2]:
+    try:
+        if which == 1:
+            f.read()
+        else:
+            f.readline()
+    except ValueError as e:
+        print("closed:", e)
+g = open(q, "rb")
+g.close()
+try:
+    g.read()
+except ValueError as e:
+    print("closed:", e)
+w = open(os.path.join(W, "w.txt"), "w")
+try:
+    w.read()
+except OSError as e:
+    print(type(e).__name__, e)
+w.close()
+try:
+    w.write("x")
+except ValueError as e:
+    print(e)
+rb = open(q, "rb")
+try:
+    rb.write(b"x")
+except OSError as e:
+    print(type(e).__name__, e)
+rb.close()
+
+sys.stdout.write("to stdout\n")
+print("to stderr", file=sys.stderr)
+sys.stderr.write("also stderr\n")
+sys.stdout.flush()
+shutil.rmtree(W)
+print(os.path.exists(W))

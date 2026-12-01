@@ -1,0 +1,5 @@
+# error: Tryton v1 does not have this argument
+import socket
+import ssl
+ctx = ssl.create_default_context()
+s = ctx.wrap_socket(socket.socket(), server_side=True)

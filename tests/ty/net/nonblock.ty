@@ -1,0 +1,66 @@
+# non-blocking sockets (settimeout(0)) as an event loop uses them
+# (nn/trilm/serve.ty): recv and accept with nothing there raise
+# BlockingIOError, send fills the buffer in parts and then raises it,
+# select with timeout 0 answers at once, a peer that leaves shows as
+# EOF on recv and as an OSError on send, and the program goes on
+# (CPython ignores SIGPIPE; so must Tryton). Byte counts differ between
+# kernels, so only classes and truths are printed.
+import socket
+import select
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 0))
+srv.listen(5)
+srv.settimeout(0)
+try:
+    srv.accept()
+except BlockingIOError as e:
+    print("accept:", type(e).__name__)
+c = socket.create_connection(srv.getsockname())
+r, w, x = select.select([srv], [], [], 5)
+print("listener readable:", r == [srv])
+conn, peer = srv.accept()
+conn.settimeout(0)
+try:
+    conn.recv(100)
+except BlockingIOError as e:
+    print("recv:", type(e).__name__)
+r, w, x = select.select([conn], [conn], [], 0)
+print("select 0:", len(r), len(w))
+
+# fill the peer's window and our buffer: parts, then BlockingIOError
+sent = 0
+parts = 0
+full = False
+while not full and sent < 10000000:
+    try:
+        sent += conn.send(b"x" * 65536)
+        parts += 1
+    except BlockingIOError:
+        full = True
+print("send filled:", full, parts > 0)
+c.settimeout(10)
+got = 0
+while got < sent:
+    got += len(c.recv(65536))
+r, w, x = select.select([], [conn], [], 5)
+print("writable after the peer read:", len(w))
+
+# the peer leaves: EOF on recv; sends end in an OSError, not a signal
+c.close()
+r, w, x = select.select([conn], [], [], 5)
+print("readable at EOF:", len(r), conn.recv(100))
+err = ""
+for i in range(200):
+    try:
+        conn.send(b"y" * 4096)
+    except BlockingIOError:
+        r, w, x = select.select([], [conn], [], 1)
+    except OSError as e:
+        err = "OSError" if isinstance(e, OSError) else "?"
+        break
+print("send to a peer that left:", err)
+conn.close()
+srv.close()
+print("still running")

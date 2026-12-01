@@ -1,0 +1,3 @@
+# trinix build of neatvi (see TRINIX.md)
+neatvi_PROGS = vi
+neatvi_LIBSRC = ex.c lbuf.c mot.c sbuf.c ren.c dir.c syn.c reg.c led.c uc.c term.c rset.c rstr.c regex.c cmd.c tag.c conf.c lsp.c json.c

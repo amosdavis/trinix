@@ -1,0 +1,27 @@
+# bytes: literals, indexing, slices, operators, methods, UTF-8
+b = b"hello, world"
+print(b, len(b), b[0], b[-1], b[7:], b[::-1], b[1:9:3])
+print(b"a\x00b\xff\n\t'\\", b"it's", b'say "hi"', b"" == b"", b"ab" < b"b", b"ab" + b"cd", b"ab" * 3)
+print(b"\101\x42C", rb"\x41", rb"\u00e9", len(b"\0\0"))
+z: bytes = b""
+for c in b"AZ":
+    z = z + bytes([c + 1])
+print(z, list(b"\x00\x7f\x80\xff"), bytes([104, 105]), bytes(3), bytes(), bytes(b"x"))
+print(b"lo" in b, b"xyz" in b, 111 in b, 0 not in b, bool(b), bool(b""))
+print(b.find(b"o"), b.find(b"zz"), b.index(b"w"), b.count(b"l"), b.count(b""))
+print(b.split(b", "), b"  a b  c ".split(), b"a,b,,c".split(b","), b"-".join([b"x", b"y", b"z"]))
+print(b.startswith(b"hell"), b.endswith(b"d"), b.upper(), b"MiX".lower(), b"  pad \n".strip(), b"xx".lstrip(), b" y ".rstrip())
+print(b.replace(b"l", b"L"), b"ab".replace(b"", b"-"), b"123".isdigit(), b"ab1".isalpha(), b" \t".isspace())
+print(b.hex(), bytes.fromhex("de ad BE ef"), b"".hex())
+s = "héllo, мир €"
+e = s.encode("utf-8")
+print(e, len(s), len(e), e.decode("utf-8") == s, e.decode())
+print("abc".encode(), "ab".encode("ascii"), bytes("€", "utf-8"), "x".encode() == b"x")
+print(repr(b"q"), str(b"q"), f"{b'f'} {b[:2]!r}")
+words: list[bytes] = [b"b", b"a", b"c"]
+words.sort()
+print(words, sorted([b"\xff", b"\x00", b"a"]), min(words), max(words))
+n = 0
+for x in bytes([1, 2, 3, 250]):
+    n += x
+print(n, b[3] + b[4], b[2:4] == b"ll", b[100:], b[-100:2])

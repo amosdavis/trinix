@@ -1,0 +1,6 @@
+sectors 2
+read stat 0
+bytes 200-207 cfcecdcccbcac9c8
+write stat 0
+back 1122334455667788
+past the end ffffffffffffffff

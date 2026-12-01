@@ -1,0 +1,39 @@
+; crt.tas - bare-metal runtime for riscv64 test programs on trivm's RV64
+; core (trivm -m rv64): M mode, no kernel. The program is loaded from its
+; ELF program headers and starts at _start; host calls are ECALL with
+; a7 = Linux's number: 64 write(fd, buf, n), 93 exit(status).
+; Link this object first: its bss (the stack) then comes first, and
+; _start zeroes the bss after it. mstatus.FS is turned on (Initial):
+; the machine starts with it Off, and F and D instructions would trap.
+        .text
+        .global _start, putchar, exit
+        .extern main, _end
+_start: LA    sp, stack_top
+        LI    t0, 8192          ; mstatus.FS = Initial
+        CSRS  mstatus, t0
+        MV    t0, sp
+        LA    t1, _end
+.Lzero: BGEU  t0, t1, .Lmain
+        SB    zero, 0(t0)
+        ADDI  t0, t0, 1
+        J     .Lzero
+.Lmain: CALL  main
+exit:   LI    a7, 93            ; exit(a0)
+        ECALL
+.Lhang: J     .Lhang
+putchar:                        ; write(1, &c, 1); returns c
+        ADDI  sp, sp, -16
+        SD    a0, 0(sp)
+        MV    a1, sp
+        LI    a0, 1
+        LI    a2, 1
+        LI    a7, 64
+        ECALL
+        LD    a0, 0(sp)
+        ANDI  a0, a0, 255
+        ADDI  sp, sp, 16
+        RET
+        .bss
+        .align 16
+stack:  .zero 524288
+stack_top:

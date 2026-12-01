@@ -1,0 +1,6 @@
+# error: class 'Error' would be sqlite3's class of that name
+import sqlite3
+
+
+class Error(Exception):
+    pass

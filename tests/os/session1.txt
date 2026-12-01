@@ -1,0 +1,82 @@
+echo hello trinix
+ls
+ls -l /bin | head -n 5
+mkdir /tmp/a
+echo "some text" > /tmp/a/f.txt
+cat /tmp/a/f.txt
+echo more >> /tmp/a/f.txt
+wc /tmp/a/f.txt
+cat /tmp/a/f.txt | grep more
+ps
+cat /proc/self/status
+ls /proc/1
+crash null
+crash text
+crash div
+crash priv
+cd /tmp
+crash div
+tdb core
+tdb core x zero 1
+cd
+df
+sysctl kernel.ostype vm.page_size
+mount
+runlevel
+mount -o remount,ro /
+touch /home/rofile
+mount -o remount,rw /
+fsck
+dmesg | grep -q 'core dumped to /tmp/core' && echo core-in-dmesg
+echo still alive $?
+spin A 6 & spin B 3
+wait
+cp /tmp/a/f.txt /tmp/b.txt
+mv /tmp/b.txt /tmp/c.txt
+ls /tmp
+rm -r /tmp/a
+ls /tmp
+cd /tmp
+pwd
+false || echo or-works
+true && echo and-works
+fsstress
+sigtest
+limtest
+echo $HOME $PATH
+X=hello
+echo "x is $X, ${X}!"
+export Y=world
+env | grep Y=
+Z=only-child env | grep Z=
+echo "Z after: [$Z]"
+unset Y
+env | grep -c Y=
+echo '#!/bin/sh' > /tmp/s.sh
+echo 'echo script args: $1 $2' >> /tmp/s.sh
+echo 'echo running as $0' >> /tmp/s.sh
+chmod +x /tmp/s.sh
+/tmp/s.sh one two
+seq 1 3000 > /tmp/big
+spin P 2 &
+cat /tmp/big | wc
+wc /tmp/big
+wait
+fptest
+jmptest
+insmod hello
+lsmod
+rmmod hello
+biotest
+scantest
+bigfile
+uname -s -m
+cat /proc/version
+grep 'model name' /proc/cpuinfo
+head -1 /proc/meminfo
+uptime
+printf '%.3f %g %e|\n' 3.14159 0.5 12345
+seq -s ' ' 0 0.5 2
+n=$(/bin/echo $(seq 1 200) | wc -w); echo exec-args=$n
+echo written before reboot > /home/persist
+shutdown 0

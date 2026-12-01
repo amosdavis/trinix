@@ -1,0 +1,6 @@
+# sourced by os/install.sh: the TLS library that ty links for ssl and
+# https, and the CA bundle (ports/tls/TRINIX.md)
+put $O/ports/tls/libtls.a /usr/lib/libtls.a
+$T mkdir $IMG /etc/ssl
+$T mkdir $IMG /etc/ssl/certs
+put ports/tls/cacert.pem /etc/ssl/certs/ca-certificates.crt

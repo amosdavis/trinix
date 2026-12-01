@@ -1,0 +1,13 @@
+hartid 0
+bootinfo at 87fff000
+magic 48fb7f
+size 180
+memsz 8000000
+nharts 1
+timer 1
+slot ffffffffffffffff
+mpp 0
+misa 8000000000141129
+MEMSZ 8000000
+NHARTS 1
+entropy differs 1

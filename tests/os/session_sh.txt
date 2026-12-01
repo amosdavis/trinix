@@ -1,0 +1,33 @@
+for i in 1 2 3; do echo "i=$i"; done
+x=5; if [ $x -gt 3 ]; then echo big; elif [ $x -eq 3 ]; then echo three; else echo small; fi
+n=0; while [ $n -lt 3 ]; do n=$((n+1)); echo n=$n; done
+case hello in h*) echo matched-h;; *) echo nope;; esac
+f() { echo "in f: $1 $#"; return 7; }
+f a b; echo "f returned $?"
+echo "files: $(ls /etc | wc -l)"
+ls /bin/c*
+cat <<EOF
+heredoc $x
+EOF
+nosuchcmd
+cat /nonexistent
+ls /nope 2>/dev/null || echo "ls failed quietly"
+{ echo a; echo b; } | wc -l
+(cd /tmp; pwd); pwd
+for f in /bin/ls /bin/cat; do test -f $f && echo "$f exists"; done
+if true
+then echo multi-line-if
+fi
+sh -c 'set -e; echo before; false; echo not-reached'; echo "set-e status $?"
+echo 'echo script $0 $# "$@"' > /tmp/args.sh; sh /tmp/args.sh a 'b c'
+read a b <<EOF
+first second third
+EOF
+echo "a=$a b=$b"
+printf '%s-%d|%5s|\n' x 42 hi
+echo ${UNSET:-default} ${#HOME}
+echo "nofile $(ulimit -n) $(ulimit -Hn)"
+(ulimit -n 50; echo "sub $(ulimit -n) $(ulimit -Hn)")
+ulimit -a | grep open
+ulimit -Sn 100; echo "soft $(ulimit -n) $(ulimit -Hn) $(ulimit -Sn)"; ulimit -n 99999
+shutdown 0

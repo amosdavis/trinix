@@ -1,0 +1,77 @@
+import os
+import socket
+
+# a pair of connected sockets
+a, b = socket.socketpair()
+a.sendall(b"ping")
+print(b.recv(16))
+b.sendall(b"pong")
+print(a.recv(16))
+a.close()
+print(b.recv(16))
+b.close()
+
+# a server at a path in the file system
+P = "usock.sock"
+if os.path.exists(P):
+    os.remove(P)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(P)
+srv.listen(1)
+print(srv.getsockname(), os.path.exists(P))
+cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+cli.connect(P)
+conn, addr = srv.accept()
+print(cli.getpeername())
+cli.sendall(b"hello over a unix socket")
+print(conn.recv(64))
+conn.sendall(b"reply")
+print(cli.recv(64))
+cli.close()
+print(conn.recv(64))
+conn.close()
+srv.close()
+
+# the name stays after the server is gone; unlink removes it
+try:
+    c2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c2.connect(P)
+except ConnectionRefusedError:
+    print("refused")
+os.remove(P)
+try:
+    c3 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c3.connect(P)
+except FileNotFoundError:
+    print("no such name")
+
+# datagrams keep their boundaries and say who sent them
+for p in ["usock.d1", "usock.d2"]:
+    if os.path.exists(p):
+        os.remove(p)
+d1 = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+d1.bind("usock.d1")
+d2 = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+d2.bind("usock.d2")
+d1.sendto(b"one", "usock.d2")
+d1.sendto(b"two!", "usock.d2")
+data, frm = d2.recvfrom(16)
+print(data, frm)
+data, frm = d2.recvfrom(16)
+print(data, frm)
+d1.close()
+d2.close()
+os.remove("usock.d1")
+os.remove("usock.d2")
+
+# text through a socket's file
+x, y = socket.socketpair()
+w = x.makefile("w")
+w.write("line one\nline two\n")
+w.close()
+x.close()
+r = y.makefile("r")
+for line in r:
+    print(repr(line))
+r.close()
+y.close()

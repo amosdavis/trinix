@@ -1,0 +1,10 @@
+# hello: the smallest package, a program built from pkg/src/hello
+name = hello
+version = 1.0
+revision = 1
+summary = says hello: the smallest package
+license = Apache-2.0
+machines = trivm riscv64
+depends =
+file = bin/hello {build}/pkg/hello/hello.{x}
+link = bin/hello

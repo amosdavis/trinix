@@ -1,0 +1,8 @@
+# /etc/rc.local - site-specific startup commands, run by /etc/rc at boot
+# (as root, after / is mounted read-write). Reinstalling trinix keeps
+# your copy of this file.
+#
+# Examples:
+#   hostname ternary
+#   sysctl kernel.core_pattern=/tmp/core.%e.%p
+#   echo "booted at $(date)" >> /root/boots

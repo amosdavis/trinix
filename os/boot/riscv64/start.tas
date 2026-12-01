@@ -1,0 +1,176 @@
+; start.tas - riscv64 firmware's entry, its M-mode trap vector and the
+; few things C cannot do. The emulator starts every hart in M mode at
+; FW_BASE (bios.c, Makefile.inc) with a0 = the hart and a1 = the struct
+; bootinfo it filled at the top of RAM, as harts come out of reset.
+; Hart 0 boots the system (bios.c, around os/boot/boot.c); the others
+; wait in the firmware until the kernel starts them through SBI
+; (sbi.c). The firmware stays in RAM and answers the kernel's SBI calls
+; (ECALL from S mode) and the CLINT's software interrupts here.
+        .text
+        .global _start, jump, enter_s, fw_bootinfo, fw_wfi, fw_fence, fw_set_ssip, fw_end
+        .extern main, fw_trap, fw_park, _end
+
+_start: LA    t0, mtrap
+        CSRW  0x305, t0             ; mtvec: the firmware's trap vector
+        LA    t0, trap_stacks       ; mscratch: this hart's trap stack top
+        ADDI  t1, a0, 1
+        SLLI  t1, t1, 12            ; 4096 bytes each
+        ADD   t0, t0, t1
+        CSRW  0x340, t0
+        BNEZ  a0, .Lpark
+        LA    t0, fw_bootinfo
+        SD    a1, 0(t0)
+        LA    sp, stack_top
+        LI    s0, 0
+        CALL  main                  ; returns only on failure: power off with its code
+        LI    t0, 0x100002D0        ; POWER (register 90)
+        SD    a0, 0(t0)
+.Lhang: J     .Lhang
+; harts other than 0: on their trap stack, into sbi.c's wait for
+; hart_start (it never returns)
+.Lpark: CSRR  sp, 0x340
+        LI    t0, 8
+        CSRW  0x304, t0             ; mie: MSIE, the msip of hart_start ends the WFI
+        LI    s0, 0
+        CALL  fw_park
+        J     .Lhang
+
+; jump(entry): an older kernel (no KERNEL_SMODE mark): M mode, a0 = 0,
+; a1 = struct bootinfo, as the emulator starts a kernel itself
+jump:   MV    t1, a0
+        LI    a0, 0
+        LA    t0, fw_bootinfo
+        LD    a1, 0(t0)
+        JR    t1
+
+; enter_s(hart, entry, arg): S mode at entry with a0 = hart, a1 = arg
+; (struct bootinfo for the first hart, hart_start's opaque value for the
+; others) and a2 = SBI_HANDOFF. The kernel's exceptions and the
+; supervisor interrupts go straight to S; ECALL from S and the CLINT's
+; software interrupt (an IPI) come here. S reads time and has its own
+; timer (Sstc). PMP is not set up: the emulator does not check it.
+enter_s:
+        LI    t0, 45567             ; medeleg: causes 0-8, 12, 13, 15 (not 9: ECALL from S)
+        CSRW  medeleg, t0
+        LI    t0, 546               ; mideleg: SSI, STI, SEI
+        CSRW  mideleg, t0
+        LI    t0, 1
+        SLLI  t0, t0, 63
+        CSRS  778, t0               ; menvcfg.STCE: the S-mode timer
+        LI    t0, 7
+        CSRW  mcounteren, t0        ; cycle, time, instret for S
+        LI    t0, 8
+        CSRW  0x304, t0             ; mie: MSIE (S sets its own bits through sie)
+        LI    t0, 6144
+        CSRC  mstatus, t0
+        LI    t0, 2048
+        CSRS  mstatus, t0           ; MPP = S
+        CSRW  mepc, a1
+        MV    a1, a2
+        LI    a2, 5456457           ; SBI_HANDOFF (<sys/boot.h>)
+        MRET
+
+; Every trap into M mode: the registers go on this hart's trap stack
+; (mscratch), fw_trap(frame, mcause, hart) handles it, and a nonzero
+; result moves mepc past the ECALL. The frame is x0..x31 by number:
+; an SBI call's a0..a7 are frame[10..17], its results go to frame[10]
+; and frame[11].
+mtrap:  CSRRW sp, 0x340, sp         ; sp = the trap stack, mscratch = the trapped sp
+        ADDI  sp, sp, -256
+        SD    ra, 8(sp)
+        SD    gp, 24(sp)
+        SD    tp, 32(sp)
+        SD    t0, 40(sp)
+        SD    t1, 48(sp)
+        SD    t2, 56(sp)
+        SD    s0, 64(sp)
+        SD    s1, 72(sp)
+        SD    a0, 80(sp)
+        SD    a1, 88(sp)
+        SD    a2, 96(sp)
+        SD    a3, 104(sp)
+        SD    a4, 112(sp)
+        SD    a5, 120(sp)
+        SD    a6, 128(sp)
+        SD    a7, 136(sp)
+        SD    s2, 144(sp)
+        SD    s3, 152(sp)
+        SD    s4, 160(sp)
+        SD    s5, 168(sp)
+        SD    s6, 176(sp)
+        SD    s7, 184(sp)
+        SD    s8, 192(sp)
+        SD    s9, 200(sp)
+        SD    s10, 208(sp)
+        SD    s11, 216(sp)
+        SD    t3, 224(sp)
+        SD    t4, 232(sp)
+        SD    t5, 240(sp)
+        SD    t6, 248(sp)
+        CSRR  t0, 0x340
+        SD    t0, 16(sp)            ; the trapped sp
+        MV    a0, sp
+        CSRR  a1, 0x342             ; mcause
+        CSRR  a2, 0xF14             ; mhartid
+        LI    s0, 0
+        CALL  fw_trap
+        BEQZ  a0, .Lmret
+        CSRR  t0, mepc
+        ADDI  t0, t0, 4
+        CSRW  mepc, t0
+.Lmret: ADDI  t0, sp, 256
+        CSRW  0x340, t0             ; the trap stack top again
+        LD    ra, 8(sp)
+        LD    gp, 24(sp)
+        LD    tp, 32(sp)
+        LD    t0, 40(sp)
+        LD    t1, 48(sp)
+        LD    t2, 56(sp)
+        LD    s0, 64(sp)
+        LD    s1, 72(sp)
+        LD    a0, 80(sp)
+        LD    a1, 88(sp)
+        LD    a2, 96(sp)
+        LD    a3, 104(sp)
+        LD    a4, 112(sp)
+        LD    a5, 120(sp)
+        LD    a6, 128(sp)
+        LD    a7, 136(sp)
+        LD    s2, 144(sp)
+        LD    s3, 152(sp)
+        LD    s4, 160(sp)
+        LD    s5, 168(sp)
+        LD    s6, 176(sp)
+        LD    s7, 184(sp)
+        LD    s8, 192(sp)
+        LD    s9, 200(sp)
+        LD    s10, 208(sp)
+        LD    s11, 216(sp)
+        LD    t3, 224(sp)
+        LD    t4, 232(sp)
+        LD    t5, 240(sp)
+        LD    t6, 248(sp)
+        LD    sp, 16(sp)
+        MRET
+
+fw_wfi: WFI
+        RET
+fw_fence:
+        FENCE
+        RET
+; the supervisor software interrupt pending on this hart: an IPI for S
+fw_set_ssip:
+        LI    t0, 2
+        CSRS  0x344, t0             ; mip.SSIP
+        RET
+; where the firmware's RAM ends (its bss included): what it keeps
+fw_end: LA    a0, _end
+        RET
+
+        .data
+fw_bootinfo: .dword 0
+        .bss
+        .align 16
+stack:  .zero 16384                 ; hart 0's while it boots the system
+stack_top:
+trap_stacks: .zero 32768            ; 4096 bytes for each of 8 harts (MAXHARTS in sbi.c)

@@ -1,0 +1,3 @@
+# error: os.environ cannot be printed
+import os
+print(os.environ)

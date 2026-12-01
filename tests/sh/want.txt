@@ -1,0 +1,57 @@
+argv <label> <arg>
+function <cases.sh> <a>
+left=1
+child-local=<>
+child-export=<public>
+prefix
+local-after=<private>
+child-prefix=<temporary>
+local-after-child=<private>
+readonly-status=ok
+clear=0
+ten=j
+previous=1
+substitution=9
+at 3
+field <prea b>
+field <c>
+field <post>
+empty-at=0
+ifs-count=3
+ifs <a>
+ifs <>
+ifs <b>
+joined <a:b>
+bin/sh.c
+sh.c
+src/bin/sh
+src
+nested <)>
+survived
+brace-survived
+pipe-survived
+and-status=1
+pipe-status=1
+required-status=2
+unset-status=2
+dry-run-status=0
+permanent
+nested
+after-fd
+restored
+bad-fd
+inout=a
+strip tabs
+literal $v
+restored-after-many
+wait-status=127
+glob <*.txt>
+noglob <*.txt>
+exec-env=to-exec
+subst-e-status=1
+star-empty-ifs [a]
+star-empty-ifs [b]
+fd3-closed
+readonly-prefix-status=2
+unset-bang-status=2
+bang-default=none

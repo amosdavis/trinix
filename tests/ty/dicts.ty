@@ -1,0 +1,208 @@
+"""dict[K, V] and set[T]: what CPython prints, insertion order included."""
+
+
+def count(words: list[str]) -> dict[str, int]:
+    n: dict[str, int] = {}
+    for w in words:
+        if w in n:
+            n[w] += 1
+        else:
+            n[w] = 1
+    return n
+
+
+def groups(pairs: list[tuple[str, str]]) -> dict[str, list[str]]:
+    g: dict[str, list[str]] = {}
+    for k, v in pairs:
+        g.setdefault(k, []).append(v)
+    return g
+
+
+d = {"b": 2, "a": 1, "c": 3}
+print(d, len(d), d["a"], "a" in d, "z" in d, "z" not in d)
+d["a"] = 10
+d["d"] = 4
+print(d)
+del d["b"]
+d["b"] = 20
+print(d, list(d), sorted(d))
+print(d.keys(), d.values(), d.items())
+print(list(d.keys()), list(d.values()), list(d.items()))
+print(sorted(d.items()), sum(d.values()))
+for k in d:
+    print(k, d[k], end="; ")
+print()
+for k, v in d.items():
+    print(f"{k}={v}", end=" ")
+print()
+for kv in d.items():
+    print(kv[0], kv[1], end=" ")
+print()
+for v in d.values():
+    print(v, end=" ")
+print()
+print(d.get("a", 0), d.get("q", -1), d.pop("a"), d.pop("q", 99), d)
+print(d.setdefault("c", 7), d.setdefault("e", 5), d)
+print(d.popitem(), d)
+e = d.copy()
+e["x"] = 1
+print(d == e, d != e, d == d.copy(), e)
+d.update({"c": 30, "z": 26})
+print(d)
+d.clear()
+print(d, len(d), bool(d))
+if not d:
+    print("empty")
+print(count("the cat and the dog and the bird".split()))
+print(groups([("x", "1"), ("y", "2"), ("x", "3")]))
+
+# nested types, empty literals typed by their context
+nested: dict[str, dict[str, list[int]]] = {"a": {}}
+nested["a"]["x"] = [1, 2]
+nested["b"] = {"y": []}
+nested["b"]["y"].append(3)
+nested["a"]["x"] += [9]
+print(nested, repr(nested), str(nested) == repr(nested))
+print(f"{nested['b']} {nested['a']['x'][-1]}")
+ints: dict[int, str] = {3: "three", -1: "minus one", 0: "zero"}
+ints[1] = "one"
+print(ints, ints[1], ints[-1])
+tk = {(1, "a"): "one-a", (2, "b"): "two-b"}
+print(tk[(2, "b")], tk[1, "a"], (1, "a") in tk, (1, "b") in tk)
+bk: dict[bytes, int] = {b"\x00\xff": 1}
+bk[b"x"] = 2
+print(bk, b"x" in bk)
+quotes = {"it's": 'say "hi"', "tab\t": "nl\n"}
+print(quotes)
+lists: list[dict[str, int]] = [{"a": 1}, {}]
+lists[1]["b"] = 2
+print(lists, {"a": 1} in lists, lists.index({"b": 2}))
+dd: dict[str, list[str]] = {}
+dd["k"] = []
+dd["k"].append("v")
+print(dd, "v" in dd["k"], "k" in dd.keys(), 1 in {1: 2}.values(), ("k", ["v"]) in dd.items())
+
+# views see changes
+ks = d.keys()
+d["late"] = 1
+print(ks, len(ks))
+del d["late"]
+
+# errors as CPython raises them
+for key in ["zz", "a"]:
+    try:
+        print({"a": 1}[key])
+    except KeyError as err:
+        print("KeyError", err, repr(err))
+try:
+    del d["missing"]
+except KeyError as err:
+    print("del", err)
+try:
+    print(ints[42])
+except LookupError as err:
+    print(type(err).__name__, err)
+try:
+    print(tk[(9, "z")])
+except KeyError as err:
+    print(err)
+try:
+    {"a": 1}.pop("b")
+except KeyError as err:
+    print("pop", err)
+try:
+    empty: dict[str, int] = {}
+    empty.popitem()
+except KeyError as err:
+    print(err)
+try:
+    m = {"a": 1, "b": 2}
+    for k in m:
+        m[k + k] = 0
+except RuntimeError as err:
+    print(type(err).__name__, err)
+try:
+    m = {"a": 1, "b": 2}
+    for k in m:
+        del m["b"]
+except RuntimeError as err:
+    print(type(err).__name__, err)
+print(KeyError("x"), repr(KeyError("x")), KeyError(3))
+xs = [1, 2, 3]
+del xs[0], xs[-1]
+print(xs)
+try:
+    del xs[5]
+except IndexError as err:
+    print(err)
+
+# many entries: the table grows and stays in order
+big: dict[int, int] = {}
+for i in range(300):
+    big[i * 7 % 300] = i
+for i in range(0, 300, 3):
+    del big[i]
+print(len(big), list(big)[:8], big[299], sum(big.values()))
+for i in range(0, 300, 3):
+    big[i] = -i
+print(len(big), list(big)[-5:])
+s2: dict[str, int] = {}
+for i in range(200):
+    s2[str(i)] = i
+print(s2["123"], len(s2), list(s2.items())[197:])
+
+# sets: no order is shown, only sorted()
+s = {"pear", "apple"}
+s.add("fig")
+s.add("apple")
+s.discard("none")
+print(len(s), "fig" in s, "kiwi" in s, sorted(s))
+t: set[str] = set()
+t.add("apple")
+t |= {"kiwi"}
+print(sorted(s | t), sorted(s & t), sorted(s - t), sorted(s ^ t), sorted(t))
+print(s == {"fig", "pear", "apple"}, s != t, t.issubset(s | t), (s | t).issuperset(t))
+u = set(["a", "b", "a"])
+u.update(["c"])
+u.remove("a")
+print(sorted(u), len(set("hello")), sorted(set({"k": 1, "j": 2})), sorted(u.union(t)), sorted(u.intersection(["b"])))
+try:
+    u.remove("zz")
+except KeyError as err:
+    print("remove", err)
+seen: set[int] = set()
+for i in [3, 1, 3, 2, 1]:
+    if i not in seen:
+        seen.add(i)
+        print(i, end=" ")
+print(sorted(seen), bool(seen), bool(set(xs) - {2}))
+pairs: set[tuple[str, int]] = {("a", 1)}
+pairs.add(("b", 2))
+print(("a", 1) in pairs, sorted(pairs))
+
+# popitem empties a table without wedging it; += on items is in place
+lifo: dict[int, int] = {}
+for i in range(20):
+    lifo[i] = i
+    lifo.popitem()
+for i in range(40):
+    lifo[i] = i * i
+    if i % 3:
+        lifo.popitem()
+print(lifo, max([3, 9, 2]), min(4, 1))
+shared = [1]
+dl = {"k": shared}
+dl["k"] += [2]
+dl["k"] *= 2
+rows = [shared]
+rows[0] += [3]
+print(shared, dl, rows)
+sv: dict[str, set[int]] = {"a": {1}}
+alias = sv["a"]
+sv["a"] |= {2}
+sv["a"] -= {1}
+print(sorted(alias), sorted(sv["a"]))
+cnt = {"n": 1}
+cnt["n"] += 41
+cnt["n"] //= 2
+print(cnt)

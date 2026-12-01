@@ -1,0 +1,48 @@
+; lib.tas - console helpers for bare-metal ISA tests (S mode, MMIO).
+        .text
+        .global puts, putn, putnl, putc
+
+; putc: r1 = character
+putc:   STW   r1, -1(r0)
+        RET
+
+; puts: r1 = NUL-terminated string. Clobbers r1, r2.
+puts:   LDT   r2, 0(r1)
+        CMPI  r2, 0
+        B     eq, puts_x
+        STW   r2, -1(r0)
+        ADDI  r1, r1, 1
+        J     puts
+puts_x: RET
+
+putnl:  MOVI  r2, 10
+        STW   r2, -1(r0)
+        RET
+
+; putn: r1 = signed number in decimal. Clobbers r1..r4.
+putn:   CMPI  r1, 0
+        B     ge, pn_pos
+        MOVI  r2, '-'
+        STW   r2, -1(r0)
+        NEG   r1, r1
+pn_pos: MOVI  r3, 0
+pn_dig: MODI  r2, r1, 10
+        ADDI  r2, r2, '0'
+        MOVI  r4, pn_buf
+        ADD   r4, r4, r3
+        STT   r2, 0(r4)
+        ADDI  r3, r3, 1
+        DIVI  r1, r1, 10
+        CMPI  r1, 0
+        B     ne, pn_dig
+pn_out: ADDI  r3, r3, -1
+        MOVI  r4, pn_buf
+        ADD   r4, r4, r3
+        LDT   r2, 0(r4)
+        STW   r2, -1(r0)
+        CMPI  r3, 0
+        B     gt, pn_out
+        RET
+
+        .bss
+pn_buf: .zero 30

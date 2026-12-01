@@ -1,0 +1,486 @@
+/* tybytes.c - Tryton's bytes (os/include/tryton.h, docs/TRYTON.md):
+ * one byte (0..255) per element, with Python's methods and messages.
+ * A str holds one code point per tryte; encode and decode convert it
+ * from and to UTF-8. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <tryton.h>
+
+/* bytes and text: never scanned by the collector */
+static void *balloc(long n) { return ty_gcleaf(n); }
+
+static TyBytes *mk(unsigned char *v, long n)
+{
+    TyBytes *b = ty_gcalloc(sizeof(TyBytes));
+    b->len = n;
+    b->v = v;
+    return b;
+}
+
+TyBytes *ty_blit(char *s, long n) { return mk((unsigned char *)s, n); }
+
+TyBytes *ty_bnew(long n)
+{
+    unsigned char *v = balloc(n);
+    memset(v, 0, n);
+    return mk(v, n);
+}
+
+/* os.urandom(n): n bytes from /dev/urandom (one byte per tryte there) */
+TyBytes *ty_urandom(long n)
+{
+    if (n < 0) ty_fatal("ValueError", "negative argument not allowed");
+    TyBytes *b = ty_bnew(n);
+    int fd = open("/dev/urandom", O_RDONLY);
+    long got = 0, r = 0;
+    char buf[64];
+    while (fd >= 0 && got < n && (r = read(fd, buf, n - got < 64 ? n - got : 64)) > 0)
+        for (long i = 0; i < r; i++) b->v[got++] = (unsigned char)(buf[i] & 255);
+    if (fd >= 0) close(fd);
+    if (got < n) ty_fatal("OSError", "cannot read /dev/urandom");
+    return b;
+}
+
+static TyBytes *bcopy_(unsigned char *s, long n)
+{
+    TyBytes *b = ty_bnew(n);
+    memcpy(b->v, s, n);
+    return b;
+}
+
+long ty_blen(TyBytes *b) { return b->len; }
+
+long ty_bget(TyBytes *b, long i) { return b->v[ty_index_of(i, b->len, "index out of range")]; }
+
+TyBytes *ty_bslice(TyBytes *b, long lo, long hi, long step, long has)
+{
+    long k = ty_slice_ix(b->len, &lo, hi, &step, has);
+    TyBytes *r = ty_bnew(k);
+    for (long i = 0; i < k; i++) r->v[i] = b->v[lo + i * step];
+    return r;
+}
+
+TyBytes *ty_bcat(TyBytes *a, TyBytes *b)
+{
+    TyBytes *r = ty_bnew(a->len + b->len);
+    memcpy(r->v, a->v, a->len);
+    memcpy(r->v + a->len, b->v, b->len);
+    return r;
+}
+
+TyBytes *ty_brep(TyBytes *b, long n)
+{
+    if (n < 0) n = 0;
+    TyBytes *r = ty_bnew(b->len * n);
+    for (long i = 0; i < n; i++) memcpy(r->v + i * b->len, b->v, b->len);
+    return r;
+}
+
+long ty_bcmp(TyBytes *a, TyBytes *b)
+{
+    for (long i = 0; i < a->len && i < b->len; i++)
+        if (a->v[i] != b->v[i]) return (long)a->v[i] - (long)b->v[i];
+    return a->len - b->len;
+}
+
+static char hexd[] = "0123456789abcdef";
+
+char *ty_brepr(TyBytes *b)
+{
+    long q = '\'', dq = 0, sq = 0, o = 0;
+    for (long i = 0; i < b->len; i++) {
+        if (b->v[i] == '\'') sq = 1;
+        if (b->v[i] == '"') dq = 1;
+    }
+    if (sq && !dq) q = '"';
+    char *s = balloc(b->len * 4 + 4);
+    s[o++] = 'b';
+    s[o++] = (char)q;
+    for (long i = 0; i < b->len; i++) {
+        long c = b->v[i];
+        if (c == q || c == '\\') { s[o++] = '\\'; s[o++] = (char)c; }
+        else if (c == '\t') { s[o++] = '\\'; s[o++] = 't'; }
+        else if (c == '\n') { s[o++] = '\\'; s[o++] = 'n'; }
+        else if (c == '\r') { s[o++] = '\\'; s[o++] = 'r'; }
+        else if (c < 32 || c >= 127) {
+            s[o++] = '\\'; s[o++] = 'x'; s[o++] = hexd[c / 16]; s[o++] = hexd[c % 16];
+        } else s[o++] = (char)c;
+    }
+    s[o++] = (char)q;
+    s[o] = 0;
+    return s;
+}
+
+static long at(TyBytes *b, TyBytes *sub, long from)
+{
+    for (long i = from; i + sub->len <= b->len; i++)
+        if (!memcmp(b->v + i, sub->v, sub->len)) return i;
+    return -1;
+}
+
+long ty_bfind(TyBytes *b, TyBytes *sub, long index)
+{
+    long i = at(b, sub, 0);
+    if (i < 0 && index) ty_fail("ValueError", "subsection not found");
+    return i;
+}
+
+long ty_bcount(TyBytes *b, TyBytes *sub)
+{
+    long n = 0, i = 0;
+    if (!sub->len) return b->len + 1;
+    while ((i = at(b, sub, i)) >= 0) { n++; i += sub->len; }
+    return n;
+}
+
+static long byteval(long v)
+{
+    if (v < 0 || v > 255) ty_fail("ValueError", "byte must be in range(0, 256)");
+    return v;
+}
+
+long ty_bhas(TyBytes *b, long byte)
+{
+    byteval(byte);
+    for (long i = 0; i < b->len; i++) if (b->v[i] == byte) return 1;
+    return 0;
+}
+
+TyBytes *ty_bfromlist(TyList *l)
+{
+    TyBytes *r = ty_bnew(l->len);
+    for (long i = 0; i < l->len; i++) {
+        if (l->v[i] < 0 || l->v[i] > 255) ty_fail("ValueError", "bytes must be in range(0, 256)");
+        r->v[i] = (unsigned char)l->v[i];
+    }
+    return r;
+}
+
+TyBytes *ty_bzeros(long n)
+{
+    if (n < 0) ty_fail("ValueError", "negative count");
+    return ty_bnew(n);
+}
+
+TyList *ty_btolist(TyBytes *b)
+{
+    TyList *l = ty_lnew(b->len);
+    for (long i = 0; i < b->len; i++) ty_lappend(l, b->v[i]);
+    return l;
+}
+
+/* ---- UTF-8 ---- */
+static int isutf8(char *enc)
+{
+    if (!strcmp(enc, "utf-8") || !strcmp(enc, "utf8") || !strcmp(enc, "UTF-8") || !strcmp(enc, "utf_8")) return 1;
+    if (!strcmp(enc, "ascii") || !strcmp(enc, "us-ascii")) return 0;
+    {
+        char *m = balloc(strlen(enc) + 40);
+        strcpy(m, "unknown encoding: ");
+        strcat(m, enc);
+        ty_fail("LookupError", m);
+    }
+    return 0;
+}
+
+static void decode_err(char *enc, TyBytes *b, long pos, long end, char *why)
+{
+    char *m = balloc(strlen(why) + 80), num[16];
+    strcpy(m, "'");
+    strcat(m, enc);
+    strcat(m, "' codec can't decode byte 0x");
+    num[0] = hexd[b->v[pos] / 16];
+    num[1] = hexd[b->v[pos] % 16];
+    num[2] = 0;
+    strcat(m, num);
+    strcat(m, " in position ");
+    strcat(m, ty_str(pos, "i"));
+    strcat(m, ": ");
+    strcat(m, why);
+    char *args = balloc(b->len * 4 + strlen(enc) + strlen(why) + 80);
+    strcpy(args, ty_repr((long)enc, "s"));
+    strcat(args, ", ");
+    strcat(args, ty_brepr(b));
+    strcat(args, ", ");
+    strcat(args, ty_str(pos, "i"));
+    strcat(args, ", ");
+    strcat(args, ty_str(end, "i"));
+    strcat(args, ", ");
+    strcat(args, ty_repr((long)why, "s"));
+    ty_raise(ty_exnew("UnicodeDecodeError", m, args));
+}
+
+char *ty_bdecode(TyBytes *b, char *enc)
+{
+    int utf = isutf8(enc);
+    char *s = balloc(b->len + 1);
+    long n = 0;
+    for (long i = 0; i < b->len;) {
+        long c = b->v[i], len, v, k;
+        if (c < 0x80) len = 1, v = c;
+        else if (!utf) { decode_err("ascii", b, i, i + 1, "ordinal not in range(128)"); return 0; }
+        else if (c >= 0xC2 && c < 0xE0) len = 2, v = c - 0xC0;
+        else if (c >= 0xE0 && c < 0xF0) len = 3, v = c - 0xE0;
+        else if (c >= 0xF0 && c < 0xF5) len = 4, v = c - 0xF0;
+        else { decode_err("utf-8", b, i, i + 1, "invalid start byte"); return 0; }
+        for (k = 1; k < len; k++) {
+            if (i + k >= b->len) decode_err("utf-8", b, i, b->len, "unexpected end of data");
+            long d = b->v[i + k];
+            /* the second byte's range rules out overlong forms and surrogates */
+            long lo = 0x80, hi = 0xBF;
+            if (k == 1 && c == 0xE0) lo = 0xA0;
+            if (k == 1 && c == 0xED) hi = 0x9F;
+            if (k == 1 && c == 0xF0) lo = 0x90;
+            if (k == 1 && c == 0xF4) hi = 0x8F;
+            if (d < lo || d > hi) decode_err("utf-8", b, i, i + k, "invalid continuation byte");
+            v = v * 64 + d - 0x80;
+        }
+        if (!v) ty_fatal("ValueError", "decode(): NUL, which a Tryton str cannot hold");
+        if (v > 9841) ty_fatal("ValueError", "decode(): a character above 9841, which a tryte cannot hold");
+        s[n++] = (char)v;
+        i += len;
+    }
+    s[n] = 0;
+    return s;
+}
+
+TyBytes *ty_sencode(char *s, char *enc)
+{
+    int utf = isutf8(enc);
+    long n = strlen(s), o = 0;
+    unsigned char *v = balloc(n * 3);
+    for (long i = 0; i < n; i++) {
+        long c = (unsigned char)s[i];
+        if (c < 0x80) v[o++] = (unsigned char)c;
+        else if (!utf) {
+            char *m = balloc(80);
+            strcpy(m, "'ascii' codec can't encode character ");
+            strcat(m, ty_repr((long)ty_chr(c), "s"));
+            strcat(m, " in position ");
+            strcat(m, ty_str(i, "i"));
+            strcat(m, ": ordinal not in range(128)");
+            char *args = balloc(n * 6 + 80);
+            strcpy(args, "'ascii', ");
+            strcat(args, ty_repr((long)s, "s"));
+            strcat(args, ", ");
+            strcat(args, ty_str(i, "i"));
+            strcat(args, ", ");
+            strcat(args, ty_str(i + 1, "i"));
+            strcat(args, ", 'ordinal not in range(128)'");
+            ty_raise(ty_exnew("UnicodeEncodeError", m, args));
+        } else if (c < 0x800) {
+            v[o++] = (unsigned char)(0xC0 + c / 64);
+            v[o++] = (unsigned char)(0x80 + c % 64);
+        } else {
+            v[o++] = (unsigned char)(0xE0 + c / 4096);
+            v[o++] = (unsigned char)(0x80 + c / 64 % 64);
+            v[o++] = (unsigned char)(0x80 + c % 64);
+        }
+    }
+    return mk(v, o);
+}
+
+char *ty_bhex(TyBytes *b)
+{
+    char *s = balloc(b->len * 2 + 1);
+    for (long i = 0; i < b->len; i++) {
+        s[2 * i] = hexd[b->v[i] / 16];
+        s[2 * i + 1] = hexd[b->v[i] % 16];
+    }
+    s[b->len * 2] = 0;
+    return s;
+}
+
+static int hexval(long c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
+static int isspc(long c) { return c == ' ' || (c >= 9 && c <= 13); }
+
+TyBytes *ty_bfromhex(char *s)
+{
+    long n = strlen(s), o = 0;
+    TyBytes *r = ty_bnew(n / 2 + 1);
+    for (long i = 0; i < n;) {
+        if (isspc((unsigned char)s[i])) { i++; continue; }
+        int h = hexval((unsigned char)s[i]), l = i + 1 < n ? hexval((unsigned char)s[i + 1]) : -2;
+        if (h < 0 || l == -1) {
+            char *m = balloc(80);
+            strcpy(m, "non-hexadecimal number found in fromhex() arg at position ");
+            strcat(m, ty_str(h < 0 ? i : i + 1, "i"));
+            ty_fail("ValueError", m);
+        }
+        if (l < 0) ty_fail("ValueError", "fromhex() arg must contain an even number of hexadecimal digits");
+        r->v[o++] = (unsigned char)(h * 16 + l);
+        i += 2;
+    }
+    r->len = o;
+    return r;
+}
+
+TyList *ty_bsplit(TyBytes *b, TyBytes *sep)
+{
+    TyList *l = ty_lnew(0);
+    long i = 0, n = b->len;
+    if (!sep) {
+        for (;;) {
+            while (i < n && isspc(b->v[i])) i++;
+            if (i >= n) return l;
+            long e = i;
+            while (e < n && !isspc(b->v[e])) e++;
+            ty_lappend(l, (long)bcopy_(b->v + i, e - i));
+            i = e;
+        }
+    }
+    if (!sep->len) ty_fail("ValueError", "empty separator");
+    for (;;) {
+        long e = at(b, sep, i);
+        if (e < 0) { ty_lappend(l, (long)bcopy_(b->v + i, n - i)); return l; }
+        ty_lappend(l, (long)bcopy_(b->v + i, e - i));
+        i = e + sep->len;
+    }
+}
+
+TyBytes *ty_bjoin(TyBytes *sep, TyList *xs)
+{
+    long n = 0, o = 0;
+    for (long i = 0; i < xs->len; i++) n += ((TyBytes *)xs->v[i])->len + (i ? sep->len : 0);
+    TyBytes *r = ty_bnew(n);
+    for (long i = 0; i < xs->len; i++) {
+        TyBytes *x = (TyBytes *)xs->v[i];
+        if (i) { memcpy(r->v + o, sep->v, sep->len); o += sep->len; }
+        memcpy(r->v + o, x->v, x->len);
+        o += x->len;
+    }
+    return r;
+}
+
+TyBytes *ty_bstrip(TyBytes *b, long how)
+{
+    long a = 0, e = b->len;
+    if (how & 1) while (a < e && isspc(b->v[a])) a++;
+    if (how & 2) while (e > a && isspc(b->v[e - 1])) e--;
+    return bcopy_(b->v + a, e - a);
+}
+
+TyBytes *ty_bcase(TyBytes *b, long upper)
+{
+    TyBytes *r = bcopy_(b->v, b->len);
+    for (long i = 0; i < r->len; i++) {
+        if (upper && r->v[i] >= 'a' && r->v[i] <= 'z') r->v[i] -= 32;
+        if (!upper && r->v[i] >= 'A' && r->v[i] <= 'Z') r->v[i] += 32;
+    }
+    return r;
+}
+
+TyBytes *ty_breplace(TyBytes *b, TyBytes *old, TyBytes *new_)
+{
+    TyList *parts;
+    if (!old->len) {
+        /* new before every byte and at the end */
+        parts = ty_lnew(b->len + 2);
+        ty_lappend(parts, (long)ty_bnew(0));
+        for (long i = 0; i < b->len; i++) ty_lappend(parts, (long)bcopy_(b->v + i, 1));
+        ty_lappend(parts, (long)ty_bnew(0));
+    } else parts = ty_bsplit(b, old);
+    return ty_bjoin(new_, parts);
+}
+
+long ty_bstarts(TyBytes *b, TyBytes *p) { return p->len <= b->len && !memcmp(b->v, p->v, p->len); }
+
+long ty_bends(TyBytes *b, TyBytes *p) { return p->len <= b->len && !memcmp(b->v + b->len - p->len, p->v, p->len); }
+
+long ty_bis(TyBytes *b, long kind)
+{
+    if (!b->len) return 0;
+    for (long i = 0; i < b->len; i++) {
+        long c = b->v[i];
+        if (kind == 0 && !(c >= '0' && c <= '9')) return 0;
+        if (kind == 1 && !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return 0;
+        if (kind == 2 && !isspc(c)) return 0;
+    }
+    return 1;
+}
+
+/* ---- base 27 (tryton.b27encode, b27decode) ----
+ * The bytes as one big-endian number in base 27, at a fixed width: the
+ * fewest digits that hold any value of that many bytes (54 for 32
+ * bytes). The digits are 0-9 and 17 lower-case consonants without l q s
+ * z: safe in file names, one case only, no 0/o, 1/l/i, 2/z, 5/s, 9/q
+ * look-alikes, no vowels (no words), and in ASCII order, so names of
+ * one width sort as their numbers. tests/ty/tryton.py is the same for
+ * CPython. */
+static char b27[] = "0123456789bcdfghjkmnprtvwxy";
+
+/* the digits of n bytes of 0xff in base 27 */
+static long b27width(long n)
+{
+    unsigned char *v = ty_gcleaf(n + 1);
+    long w = 0, nz = n;
+    memset(v, 255, n);
+    while (nz) {
+        long rem = 0;
+        nz = 0;
+        for (long j = 0; j < n; j++) {
+            long cur = rem * 256 + v[j];
+            v[j] = (unsigned char)(cur / 27);
+            rem = cur % 27;
+            if (v[j]) nz = 1;
+        }
+        w++;
+    }
+    return w;
+}
+
+char *ty_b27enc(TyBytes *b)
+{
+    long n = b->len, w = b27width(n);
+    unsigned char *v = ty_gcleaf(n + 1);
+    char *out = ty_gcleaf(w + 1);
+    if (n) memcpy(v, b->v, n);
+    out[w] = 0;
+    for (long i = w - 1; i >= 0; i--) {
+        long rem = 0;
+        for (long j = 0; j < n; j++) {
+            long cur = rem * 256 + v[j];
+            v[j] = (unsigned char)(cur / 27);
+            rem = cur % 27;
+        }
+        out[i] = b27[rem];
+    }
+    return out;
+}
+
+TyBytes *ty_b27dec(char *s)
+{
+    long len = strlen(s), n = 0;
+    while (b27width(n) < len) n++;
+    if (b27width(n) != len) ty_fail("ValueError", "b27decode(): a length that b27encode does not give");
+    TyBytes *b = ty_bzeros(n);
+    for (char *p = s; *p; p++) {
+        long c = (unsigned char)*p;
+        if (c >= 'A' && c <= 'Z') c += 32;
+        char *d = c ? strchr(b27, (int)c) : 0;
+        if (!d) {
+            char t[2];
+            t[0] = *p;
+            t[1] = 0;
+            ty_fail("ValueError", ty_scatn(3, "b27decode(): ", ty_repr((long)ty_scat(t, ""), "s"), " is not a base-27 digit"));
+        }
+        long carry = d - b27;
+        for (long j = n - 1; j >= 0; j--) {
+            long cur = b->v[j] * 27 + carry;
+            b->v[j] = (unsigned char)(cur % 256);
+            carry = cur / 256;
+        }
+        if (carry) ty_fail("ValueError", "b27decode(): the value does not fit the length");
+    }
+    return b;
+}

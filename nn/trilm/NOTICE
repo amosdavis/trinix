@@ -1,0 +1,20 @@
+trilm99m.tlm is a converted copy of TriLM 99M ("TriLM_99M_Unpacked",
+revision 61cd2c766000fc544595d6570ad1990017d0cb43), from the Spectra
+Suite by Nolano.ai (https://huggingface.co/SpectraSuite,
+https://github.com/NolanoOrg/SpectraSuite), licensed under the Apache
+License, Version 2.0 (the file LICENSE next to this one).
+
+The tokenizer data in it come from the same checkpoint (the GPT-NeoX
+tokenizer it ships).
+
+Changes made by the conversion (nn/trilm/convert.py in the trivm
+repository):
+- the ternary weights of the linear layers are unchanged: their trits
+  are packed 27 to a word, each matrix's scale is rounded to a 13-trit
+  mantissa and a power of 3;
+- the token embeddings are rounded to 9-trit integers with a scale per
+  row, the output layer (LM head) to 4-trit integers with a scale per
+  row, the RMSNorm weights to integers with a power-of-3 unit;
+- tables for exp and the rotary position embedding are added;
+- the model is run with integer arithmetic only (nn/README.md),
+  which changes its outputs slightly from the original.

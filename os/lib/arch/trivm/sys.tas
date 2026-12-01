@@ -1,0 +1,430 @@
+; sys.tas - system call stubs (numbers: docs/OS.md). Generated list;
+; a negative kernel result becomes -1 with errno set.
+        .text
+        .global _exit, _fork, __thread_start, read, _write, _open, close, _wait, execve, getpid, sbrk, msleep, dup, pipe, chdir, mkdir, unlink, _fstat, kill, uptime, poweroff, lseek, _getcwd, procinfo, setpgid, _tcsetpgrp, dup2, getppid, rename, _ioctl, link, symlink, readlink, _lstat, _time, _sigaction, __sigtramp, alarm, pause, poll, getuid, geteuid, getgid, getegid, setuid, setgid, chmod, chown, umask, _access, _waitopt, getpgid, _atbase, ftruncate, truncate, _utime, _futimens, _fchmod, klogctl, _statfs, remount, setjmp, longjmp, modalloc, modload, modunload, _socketcall, _fcntl, _setsid, getsid, setresuid, setresgid, _corelimit, _rlimit, _thread_create, _thread_exit, _futex, gettid, _guard, __cas, __casi
+        .extern __errno, __pthread_main
+
+_exit:
+        LDW   r1, 0(sp)
+        TRAP  1
+        J     sysret
+_fork:
+        TRAP  2
+        J     sysret
+read:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  3
+        J     sysret
+_write:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  4
+        J     sysret
+_open:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  5
+        J     sysret
+close:
+        LDW   r1, 0(sp)
+        TRAP  6
+        J     sysret
+_wait:
+        LDW   r1, 0(sp)
+        TRAP  7
+        J     sysret
+execve:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  8
+        J     sysret
+getpid:
+        TRAP  9
+        J     sysret
+sbrk:
+        LDW   r1, 0(sp)
+        TRAP  10
+        J     sysret
+msleep:
+        LDW   r1, 0(sp)
+        TRAP  11
+        J     sysret
+dup:
+        LDW   r1, 0(sp)
+        TRAP  12
+        J     sysret
+pipe:
+        LDW   r1, 0(sp)
+        TRAP  13
+        J     sysret
+chdir:
+        LDW   r1, 0(sp)
+        TRAP  14
+        J     sysret
+mkdir:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  15
+        J     sysret
+unlink:
+        LDW   r1, 0(sp)
+        TRAP  16
+        J     sysret
+_fstat:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  17
+        J     sysret
+kill:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  18
+        J     sysret
+uptime:
+        TRAP  19
+        J     sysret
+poweroff:
+        LDW   r1, 0(sp)
+        TRAP  20
+        J     sysret
+lseek:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  21
+        J     sysret
+_getcwd:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  22
+        J     sysret
+procinfo:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  23
+        J     sysret
+setpgid:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  24
+        J     sysret
+_tcsetpgrp:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  25
+        J     sysret
+dup2:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  26
+        J     sysret
+getppid:
+        TRAP  27
+        J     sysret
+rename:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  28
+        J     sysret
+_ioctl:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  29
+        J     sysret
+link:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  30
+        J     sysret
+symlink:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  31
+        J     sysret
+readlink:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  32
+        J     sysret
+_lstat:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  33
+        J     sysret
+_time:
+        TRAP  34
+        J     sysret
+_sigaction:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  35
+        J     sysret
+__sigtramp:                         ; handlers return here (sp -> signo)
+        TRAP  36
+alarm:  LDW   r1, 0(sp)
+        TRAP  37
+        J     sysret
+pause:  TRAP  38
+        J     sysret
+poll:   LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  39
+        J     sysret
+getuid:
+        TRAP  40
+        J     sysret
+geteuid:
+        TRAP  41
+        J     sysret
+getgid:
+        TRAP  42
+        J     sysret
+getegid:
+        TRAP  43
+        J     sysret
+setuid:
+        LDW   r1, 0(sp)
+        TRAP  44
+        J     sysret
+setgid:
+        LDW   r1, 0(sp)
+        TRAP  45
+        J     sysret
+chmod:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  46
+        J     sysret
+chown:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  47
+        J     sysret
+umask:
+        LDW   r1, 0(sp)
+        TRAP  48
+        J     sysret
+_access:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  49
+        J     sysret
+ftruncate:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  50
+        J     sysret
+truncate:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  51
+        J     sysret
+_utime: LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  52
+        J     sysret
+_futimens:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  53
+        J     sysret
+_fchmod:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  54
+        J     sysret
+; setjmp(env): save sp, fp, the return address and the callee-saved
+; registers (r9..r14, r16..r23: trc keeps locals there); longjmp
+; restores them
+setjmp: LDW   r2, 0(sp)
+        STW   sp, 0(r2)
+        STW   fp, 3(r2)
+        STW   lr, 6(r2)
+        STW   r9, 9(r2)
+        STW   r10, 12(r2)
+        STW   r11, 15(r2)
+        STW   r12, 18(r2)
+        STW   r13, 21(r2)
+        STW   r14, 24(r2)
+        STW   r16, 27(r2)
+        STW   r17, 30(r2)
+        STW   r18, 33(r2)
+        STW   r19, 36(r2)
+        STW   r20, 39(r2)
+        STW   r21, 42(r2)
+        STW   r22, 45(r2)
+        STW   r23, 48(r2)
+        MOVI  r1, 0
+        RET
+longjmp:
+        LDW   r2, 0(sp)
+        LDW   r1, 3(sp)
+        CMPI  r1, 0
+        B     ne, lj_val
+        MOVI  r1, 1
+lj_val: LDW   sp, 0(r2)
+        LDW   fp, 3(r2)
+        LDW   lr, 6(r2)
+        LDW   r9, 9(r2)
+        LDW   r10, 12(r2)
+        LDW   r11, 15(r2)
+        LDW   r12, 18(r2)
+        LDW   r13, 21(r2)
+        LDW   r14, 24(r2)
+        LDW   r16, 27(r2)
+        LDW   r17, 30(r2)
+        LDW   r18, 33(r2)
+        LDW   r19, 36(r2)
+        LDW   r20, 39(r2)
+        LDW   r21, 42(r2)
+        LDW   r22, 45(r2)
+        LDW   r23, 48(r2)
+        RET
+_waitopt:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  55
+        J     sysret
+getpgid:
+        LDW   r1, 0(sp)
+        TRAP  56
+        J     sysret
+_atbase:
+        LDW   r1, 0(sp)
+        TRAP  57
+        J     sysret
+klogctl:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  58
+        J     sysret
+remount:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  60
+        J     sysret
+_statfs:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  59
+        J     sysret
+modalloc:
+        LDW   r1, 0(sp)
+        TRAP  61
+        J     sysret
+modload:
+        LDW   r1, 0(sp)
+        TRAP  62
+        J     sysret
+modunload:
+        LDW   r1, 0(sp)
+        TRAP  63
+        J     sysret
+_socketcall:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  64
+        J     sysret
+_fcntl:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  65
+        J     sysret
+_setsid:
+        TRAP  66
+        J     sysret
+getsid:
+        LDW   r1, 0(sp)
+        TRAP  67
+        J     sysret
+setresuid:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  68
+        J     sysret
+setresgid:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  69
+        J     sysret
+_corelimit:
+        LDW   r1, 0(sp)
+        TRAP  70
+        J     sysret
+_rlimit:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  76
+        J     sysret
+; threads (docs/OS.md "Threads")
+_thread_create:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        TRAP  71
+        J     sysret
+_thread_exit:
+        TRAP  72
+        HALT                        ; not reached
+; a new thread starts here, sp at its block (os/lib/pthread.c)
+__thread_start:
+        MOVI  fp, 0
+        CALL  __pthread_main
+        HALT                        ; not reached
+_futex:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        LDW   r3, 6(sp)
+        LDW   r4, 9(sp)
+        TRAP  73
+        RET                         ; -errno as it is: libc's locks look at it
+gettid:
+        TRAP  74
+        J     sysret
+_guard:
+        LDW   r1, 0(sp)
+        LDW   r2, 3(sp)
+        TRAP  75
+        J     sysret
+; long __cas(long *p, long old, long new): the old value of *p; *p = new
+; if it was old. The atomic of the machine; it also orders memory.
+__cas:  LDW   r2, 0(sp)
+        LDW   r1, 3(sp)
+        LDW   r3, 6(sp)
+        CAS   r1, r2, r3
+        RET
+; int __casi(int *p, int old, int new): the same on an int, which is a
+; word here
+__casi: LDW   r2, 0(sp)
+        LDW   r1, 3(sp)
+        LDW   r3, 6(sp)
+        CAS   r1, r2, r3
+        RET
+
+; a negative result: errno (per thread: __errno, os/lib/pthread.c) and -1
+sysret: CMPI  r1, 0
+        B     ge, sysok
+        SUB   r1, r0, r1
+        PUSH  lr
+        PUSH  r1
+        CALL  __errno
+        POP   r2
+        STW   r2, 0(r1)
+        POP   lr
+        MOVI  r1, -1
+sysok:  RET

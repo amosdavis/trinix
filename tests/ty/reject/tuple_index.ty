@@ -1,0 +1,4 @@
+# error: a tuple index must be a constant int
+t = (1, "a")
+for i in range(2):
+    print(t[i])
