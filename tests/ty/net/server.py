@@ -1,4 +1,4 @@
-# tests/ty/net/server.py OUTDIR - the host side of tests/ty/net.sh: an
+# tests/ty/net/server.py OUTDIR - the host side of tests/ty/net/run.sh: an
 # HTTP server on 127.0.0.1 (the guest reaches it as 10.0.2.2) serving
 # OUTDIR/www, plus /chunked (HTTP/1.1, chunked), /stream (a first line,
 # then the rest only after a request for /release: proves that urlopen

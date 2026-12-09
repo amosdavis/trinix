@@ -1,5 +1,5 @@
 #!/bin/sh
-# tests/ty/net.sh - Tryton's socket, select and urllib.request modules
+# tests/ty/net/run.sh - Tryton's socket, select and urllib.request modules
 # (docs/TRYTON.md): each tests/ty/net/*.ty runs under the host's python3
 # and inside trinix (trivm -n), and must print the same and exit the same.
 # NAME.args has the program's arguments; @BASE@ there is the URL of an

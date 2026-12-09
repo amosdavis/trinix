@@ -125,7 +125,7 @@ in the data or bss, or in a scanned block. On trivm:
   allocation and fills each freed block with -9841 trytes (a word of
   them is a negative address, which faults in user mode), so a block
   freed while still in use shows as wrong output or a crash at once.
-  tests/ty/run.sh and tests/ty/net.sh run every program a second time
+  tests/ty/run.sh and tests/ty/net/run.sh run every program a second time
   this way (except the long gc*.ty).
 - **`TY_GCSTATS=1`** prints, at exit, on stderr: collections, trytes
   allocated, blocks freed, the peak of the blocks in use, the live size

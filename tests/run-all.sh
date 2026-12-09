@@ -46,7 +46,7 @@ run nn    sh tests/nn/run.sh
 run net   sh tests/net/run.sh
 run inet  sh tests/inet/run.sh
 run ty    sh tests/ty/run.sh
-run tynet sh tests/ty/net.sh
+run tynet sh tests/ty/net/run.sh
 run crypto sh tests/crypto/run.sh
 run sqlite sh tests/sqlite/run.sh
 run ssh   sh tests/ssh/run.sh
