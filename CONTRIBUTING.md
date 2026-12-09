@@ -348,6 +348,7 @@ out/test-logs/. Run one suite directly: `sh tests/os/run.sh`,
 | net | the NIC and gateway, bare metal on trivm and riscv64 (one guest.c: ARP, ICMP, UDP, DNS, TCP, forwards, RX disarm, WFI woken by a frame, IRQ 4) |
 | inet | the IPv4 stack in trinix: loopback, NIC, HTTP both ways, port forwards |
 | ty | Tryton programs against CPython |
+| tynet | Tryton's sockets, select and urllib.request against CPython and servers on the host (tests/ty/net/run.sh) |
 | crypto | the crypto port against known answers and the host |
 | sqlite | the sqlite3 shell (ports/sqlite) in trinix against the host's sqlite3, byte for byte; the database file read back by the host (skipped without a host sqlite3) |
 | ssh | the host's ssh and scp into trinix's dropbear: keys, passwords, a pty session |

@@ -194,7 +194,7 @@ b'second part, after /release\n'
 
 ## Tests
 
-`tests/ty/net.sh` (the `tynet` suite) runs tests/ty/net/*.ty under the
+`tests/ty/net/run.sh` (the `tynet` suite) runs tests/ty/net/*.ty under the
 host's python3 and inside trinix in a boot with the NIC (`trivm -n`):
 sockets on 127.0.0.1 inside one process (TCP both ways, UDP, select, a
 timeout, a refused connection, `with`, makefile, non-blocking sockets), urlopen and a line
@@ -203,7 +203,7 @@ protocol against servers the test runs on the host
 line server). In NAME.args `@BASE@` becomes the HTTP server's URL
 (`http://127.0.0.1:PORT` for python3, `http://10.0.2.2:PORT`, the
 emulator's gateway, inside trinix), `@HOST@` that host and `@LPORT@` the
-line server's port. `TY_TESTS="a b" sh tests/ty/net.sh` runs only those
+line server's port. `TY_TESTS="a b" sh tests/ty/net/run.sh` runs only those
 programs.
 
 ## TLS: ssl and https

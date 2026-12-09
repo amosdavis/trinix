@@ -127,7 +127,7 @@ section 3.
 
 ## Testing
 
-`tests/ty/net.sh` (suite tynet) makes a throwaway PKI with openssl
+`tests/ty/net/run.sh` (suite tynet) makes a throwaway PKI with openssl
 (tests/ty/net/pki.sh: an RSA root, a P-384 intermediate, an RSA server
 certificate and a P-256 one signed with ecdsa-with-SHA384, valid
 2020-2099) and runs two TLS 1.3 servers on the host with CPython's ssl

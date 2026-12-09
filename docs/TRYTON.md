@@ -497,7 +497,7 @@ calls of nn/trilm/trilm.ty and serve.ty.
   `cc /usr/src/bin/ty/*.c`, prints the same C as the host's ty.
 - `NAME.args`, when there, holds the program's arguments (sys.argv).
   `TY_TESTS="a b" sh tests/ty/run.sh` runs only those programs.
-- `tests/ty/net.sh` (the `tynet` suite) runs tests/ty/net/*.ty the same
+- `tests/ty/net/run.sh` (the `tynet` suite) runs tests/ty/net/*.ty the same
   way in a boot with the NIC, against servers on the host
   (docs/TRYTON-NET.md).
 - Each `tests/ty/reject/*.ty` is valid Python that v1 cannot compile
